@@ -39,6 +39,7 @@
   let resuming = false;
   let okCount = 0;
   const attached = new Map();
+  const tapped = new Set();
 
   // Everything the popup needs to say what is really happening, instead of guessing.
   const diag = {
@@ -47,9 +48,11 @@
     ctx: 'none',
     rate: 0,
     worklet: 'none',
+    worker: 'none',
     frames: 0,
     skippedCors: 0,
     skippedPageOwned: 0,
+    tapped: 0,
     error: ''
   };
 
@@ -67,17 +70,15 @@
       outGain.gain.setTargetAtTime(on ? 1 : 0, now, 0.01);
       bypass.gain.setTargetAtTime(on ? 0 : 1, now, 0.01);
     } catch (_) {}
+    for (const el of tapped) {
+      // A tapped element must stay silent or its own audio plays over ours, but only once the model
+      // is producing sound: a failure has to leave the page audible.
+      try { el.muted = on; } catch (_) {}
+    }
   }
 
-  function startWorker() {
-    if (worker) return;
-    try {
-      worker = new Worker(chrome.runtime.getURL('page-worker.js'), { type: 'module' });
-    } catch (err) {
-      diag.error = 'worker: ' + errText(err);
-      log('worker failed', diag.error);
-      return;
-    }
+  function attachWorker(w) {
+    worker = w;
     worker.onmessage = (event) => {
       const msg = event.data || {};
       if (msg.type === 'ready') {
@@ -94,6 +95,33 @@
       }
     };
     worker.postMessage({ type: 'init', strength: settings.strength, protect: settings.protect, gate: settings.gate });
+  }
+
+  /**
+   * A page's security policy can refuse a worker built from a chrome-extension:// URL (YouTube
+   * does), so the fallback builds the same code from a blob. The bundle carries the model, the
+   * chain and the handler in one file, because a blob module cannot resolve relative imports.
+   */
+  async function startWorker() {
+    if (worker) return;
+    const url = chrome.runtime.getURL('page-worker-bundle.js');
+    try {
+      attachWorker(new Worker(url, { type: 'module' }));
+      diag.worker = 'extension';
+      return;
+    } catch (err) {
+      diag.worker = 'extension-refused: ' + errText(err);
+    }
+    try {
+      const code = await (await fetch(url)).text();
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
+      attachWorker(new Worker(blobUrl, { type: 'module' }));
+      diag.worker = 'blob';
+    } catch (err) {
+      diag.error = 'worker: ' + errText(err);
+      diag.worker = 'failed';
+      log('worker failed', diag.error);
+    }
   }
 
   /** Ask the browser to let the context run. Rejections are normal before the page has a gesture. */
@@ -185,7 +213,7 @@
       }
     };
 
-    startWorker();
+    await startWorker();
     return true;
   }
 
@@ -215,10 +243,24 @@
       okCount++;
       log('attached', el.tagName);
     } catch (err) {
-      // The page already routes this element through its own WebAudio, or the stream is tainted.
-      attached.set(el, null);
-      diag.skippedPageOwned++;
-      log('could not take over element', errText(err));
+      // The page already routes this element through its own WebAudio. Tapping its output with
+      // captureStream still works, and the element is muted once processed audio flows, so the page
+      // does not play the original on top of ours.
+      try {
+        const stream = el.captureStream ? el.captureStream() : (el.mozCaptureStream ? el.mozCaptureStream() : null);
+        if (!stream) throw err;
+        const tap = ctx.createMediaStreamSource(stream);
+        tap.connect(mixer);
+        attached.set(el, tap);
+        tapped.add(el);
+        okCount++;
+        diag.tapped++;
+        log('tapped page-owned element');
+      } catch (err2) {
+        attached.set(el, null);
+        diag.skippedPageOwned++;
+        log('could not take over element', errText(err2));
+      }
     }
   }
 
@@ -229,6 +271,7 @@
     for (const [el, source] of attached) {
       if (!el.isConnected) {
         try { source && source.disconnect(); } catch (_) {}
+        if (tapped.has(el)) { try { el.muted = false; } catch (_) {} tapped.delete(el); }
         attached.delete(el);
         if (source) okCount--;
       }
@@ -326,9 +369,11 @@
         ctx: ctx ? ctx.state : 'none',
         rate: ctx ? ctx.sampleRate : 0,
         worklet: diag.worklet,
+        worker: diag.worker,
         frames: diag.frames,
         skippedCors: diag.skippedCors,
         skippedPageOwned: diag.skippedPageOwned,
+        tapped: diag.tapped,
         error: diag.error,
         running: !!(ctx && ctx.state === 'running'),
         processing: !!(ctx && ctx.state === 'running' && workerReady && diag.frames > 0)

@@ -149,8 +149,10 @@ function renderDiag() {
   bits.push('media ' + (page.media || 0) + '/' + (page.attached || 0));
   bits.push('ctx ' + (page.ctx || 'none') + (page.rate ? ' ' + Math.round(page.rate / 1000) + 'k' : ''));
   bits.push('worklet ' + String(page.worklet || 'none').split(':')[0]);
+  bits.push('worker ' + String(page.worker || 'none').split(':')[0]);
   bits.push('frames ' + (page.frames || 0));
   if (page.skippedCors) bits.push('cors ' + page.skippedCors);
+  if (page.tapped) bits.push('tapped ' + page.tapped);
   if (page.skippedPageOwned) bits.push('page-owned ' + page.skippedPageOwned);
   if (page.error) bits.push('err ' + page.error.slice(0, 90));
   el.textContent = bits.join(' · ');
