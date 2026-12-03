@@ -317,6 +317,44 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 
+// ── In-page route: frames from the page to the engine ──────────────────────
+
+/**
+ * The model cannot run inside a page: YouTube and Facebook refuse a worker built from an extension
+ * URL or from a blob. So the page keeps only what has to be in the page (an audio worklet that taps
+ * the media and plays the result back) and every frame travels here to the offscreen engine.
+ */
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port || port.name !== 'mo-page') return;
+  const tabId = port.sender && port.sender.tab ? port.sender.tab.id : null;
+  let settings = null;
+
+  port.onMessage.addListener((msg) => {
+    if (!msg || !msg.type) return;
+
+    if (msg.type === 'init' || msg.type === 'settings') {
+      settings = msg.settings || msg;
+      ensureOffscreen()
+        .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_SETTINGS', tabId: tabId, settings: settings }, 2) : null))
+        .catch(() => {});
+      return;
+    }
+
+    if (msg.type !== 'frame' || tabId == null) return;
+    ensureOffscreen()
+      .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_FRAME', tabId: tabId, frame: msg.frame, settings: settings }, 2) : null))
+      .then((res) => {
+        if (res && res.ok) port.postMessage({ type: 'frame', frame: res.frame });
+        else port.postMessage({ type: 'error', error: (res && res.error) || 'the engine did not answer' });
+      })
+      .catch(() => {});
+  });
+
+  port.onDisconnect.addListener(() => {
+    if (tabId != null) toEngine({ type: 'MO_ENGINE_PAGE_STOP', tabId: tabId }, 2);
+  });
+});
+
 // ── Reach every tab that plays sound ───────────────────────────────────────
 
 /**

@@ -15,6 +15,9 @@
 
 'use strict';
 
+import { Rnnoise } from './vendor/rnnoise.js';
+import { FrameChain } from './chain.js';
+
 const FRAME = 480;
 const CHANNELS = 2;
 const RING_FRAMES = 24;                                  // 240 ms of slack
@@ -24,6 +27,11 @@ const MODEL_TIMEOUT_MS = 25000;
 const PLAY_TIMEOUT_MS = 8000;
 
 const sessions = new Map();   // tabId -> graph
+// The in-page route: the page taps its own media and sends frames here, because a page's CSP will
+// not let the model run inside it. One model instance and one chain per tab.
+const pageChains = new Map();
+let pageModel = null;
+let pageModelLoading = null;
 let ctx = null;
 let workletLoaded = false;
 let vizUntil = 0;
@@ -205,6 +213,33 @@ async function releaseStream(streamId) {
   }
 }
 
+async function pageChainFor(tabId, settings) {
+  if (!pageModel) {
+    if (!pageModelLoading) pageModelLoading = Rnnoise.load();
+    pageModel = await pageModelLoading;
+  }
+  let rec = pageChains.get(tabId);
+  if (!rec) {
+    const states = [pageModel.createDenoiseState(), pageModel.createDenoiseState()];
+    rec = {
+      chain: new FrameChain(states, {
+        strength: settings && settings.strength != null ? settings.strength : 100,
+        protect: settings ? !!settings.protect : false,
+        gate: !settings || settings.gate !== false
+      })
+    };
+    pageChains.set(tabId, rec);
+  }
+  return rec;
+}
+
+function dropPageChain(tabId) {
+  const rec = pageChains.get(tabId);
+  if (!rec) return;
+  pageChains.delete(tabId);
+  try { for (const st of rec.chain.states) st.destroy(); } catch (_) {}
+}
+
 async function stopAll(immediate) {
   await Promise.all(Array.from(sessions.keys()).map((id) => stopTab(id, immediate)));
   if (vizTimer) clearInterval(vizTimer);
@@ -235,6 +270,35 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     case 'MO_ENGINE_STOP_TAB':
       stopTab(msg.tabId, false).then(() => sendResponse({ ok: true, count: sessions.size }));
       return true;
+
+    case 'MO_ENGINE_PAGE_FRAME': {
+      const frame = msg.frame;
+      pageChainFor(msg.tabId, msg.settings)
+        .then((rec) => {
+          const input = frame instanceof Float32Array ? frame : new Float32Array(frame);
+          const out = new Float32Array(input.length);
+          rec.chain.process(input, out);
+          sendResponse({ ok: true, frame: out });
+        })
+        .catch((err) => sendResponse({ ok: false, error: (err && err.message) || String(err) }));
+      return true;
+    }
+
+    case 'MO_ENGINE_PAGE_SETTINGS': {
+      const rec = pageChains.get(msg.tabId);
+      if (rec && msg.settings) {
+        if (msg.settings.strength != null) rec.chain.setStrength(msg.settings.strength);
+        if (msg.settings.protect != null) rec.chain.setProtect(msg.settings.protect);
+        if (msg.settings.gate != null) rec.chain.setGate(msg.settings.gate);
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
+
+    case 'MO_ENGINE_PAGE_STOP':
+      dropPageChain(msg.tabId);
+      sendResponse({ ok: true });
+      return false;
 
     case 'MO_ENGINE_RELEASE':
       releaseStream(msg.streamId).then(sendResponse);

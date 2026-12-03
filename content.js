@@ -33,7 +33,7 @@
   let bypass = null;
   let outGain = null;
   let bridge = null;
-  let worker = null;
+  let port = null;
   let workerReady = false;
   let scanning = false;
   let resuming = false;
@@ -79,51 +79,39 @@
     }
   }
 
-  function attachWorker(w) {
-    worker = w;
-    worker.onmessage = (event) => {
-      const msg = event.data || {};
-      if (msg.type === 'ready') {
+  /**
+   * The model runs in the extension's offscreen document, not here: a page's CSP refuses a worker
+   * built from an extension URL or a blob on exactly the sites this has to work on. Frames go over a
+   * port through the service worker and come back processed.
+   */
+  function connectPort() {
+    if (port) return port;
+    try {
+      port = chrome.runtime.connect({ name: 'mo-page' });
+    } catch (err) {
+      diag.error = 'port: ' + errText(err);
+      return null;
+    }
+    port.onMessage.addListener((msg) => {
+      if (!msg) return;
+      if (msg.type === 'frame' && bridge && msg.frame) {
+        diag.frames++;
         workerReady = true;
         setRouting(true);
-      } else if (msg.type === 'frame' && bridge) {
-        diag.frames++;
         bridge.port.postMessage({ type: 'frame', frame: msg.frame }, [msg.frame.buffer]);
       } else if (msg.type === 'error') {
-        workerReady = false;
-        setRouting(false);
-        diag.error = 'model: ' + errText(msg.error);
-        log('model error', diag.error);
+        diag.error = 'engine: ' + (msg.error || '');
       }
-    };
-    worker.postMessage({ type: 'init', strength: settings.strength, protect: settings.protect, gate: settings.gate });
+    });
+    port.onDisconnect.addListener(() => { port = null; workerReady = false; });
+    port.postMessage({ type: 'init', settings: settings });
+    diag.worker = 'offscreen';
+    return port;
   }
 
-  /**
-   * A page's security policy can refuse a worker built from a chrome-extension:// URL (YouTube
-   * does), so the fallback builds the same code from a blob. The bundle carries the model, the
-   * chain and the handler in one file, because a blob module cannot resolve relative imports.
-   */
-  async function startWorker() {
-    if (worker) return;
-    const url = chrome.runtime.getURL('page-worker-bundle.js');
-    try {
-      attachWorker(new Worker(url, { type: 'module' }));
-      diag.worker = 'extension';
-      return;
-    } catch (err) {
-      diag.worker = 'extension-refused: ' + errText(err);
-    }
-    try {
-      const code = await (await fetch(url)).text();
-      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'text/javascript' }));
-      attachWorker(new Worker(blobUrl, { type: 'module' }));
-      diag.worker = 'blob';
-    } catch (err) {
-      diag.error = 'worker: ' + errText(err);
-      diag.worker = 'failed';
-      log('worker failed', diag.error);
-    }
+  function sendSettings() {
+    if (!port) return;
+    try { port.postMessage({ type: 'settings', settings: settings }); } catch (_) {}
   }
 
   /** Ask the browser to let the context run. Rejections are normal before the page has a gesture. */
@@ -216,12 +204,10 @@
 
     bridge.port.onmessage = (event) => {
       const msg = event.data || {};
-      if (msg.type === 'frame' && worker) {
-        worker.postMessage({ type: 'frame', frame: msg.frame }, [msg.frame.buffer]);
-      }
+      if (msg.type === 'frame' && port) port.postMessage({ type: 'frame', frame: msg.frame });
     };
 
-    await startWorker();
+    connectPort();
     return true;
   }
 
@@ -321,7 +307,7 @@
     // Try to start the context in this task first: after an await the gesture is gone.
     if (ctx && ctx.state === 'suspended') { diag.resumeTries++; ctx.resume().catch(() => {}); }
     if (!ctx || ctx.state !== 'running') { start(); return; }
-    if (!workerReady) startWorker();
+    if (!workerReady) connectPort();
     scan();
   };
   // Autoplay policy: the context can only start once the page has seen a gesture. Media that is
@@ -367,9 +353,9 @@
       enabled = !!changes.mo_enabled.newValue;
       applyState();
     }
-    if (changes.mo_strength && worker) worker.postMessage({ type: 'strength', value: changes.mo_strength.newValue });
-    if (changes.mo_protect && worker) worker.postMessage({ type: 'protect', value: changes.mo_protect.newValue });
-    if (changes.mo_gate && worker) worker.postMessage({ type: 'gate', value: changes.mo_gate.newValue });
+    if (changes.mo_strength) { settings.strength = changes.mo_strength.newValue; sendSettings(); }
+    if (changes.mo_protect) { settings.protect = !!changes.mo_protect.newValue; sendSettings(); }
+    if (changes.mo_gate) { settings.gate = !!changes.mo_gate.newValue; sendSettings(); }
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

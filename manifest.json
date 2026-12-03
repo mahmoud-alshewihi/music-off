@@ -64,7 +64,6 @@
       "resources": [
         "page-bridge.js",
         "page-worker.js",
-        "page-worker-bundle.js",
         "chain.js",
         "dsp.js",
         "vendor/rnnoise.js"
