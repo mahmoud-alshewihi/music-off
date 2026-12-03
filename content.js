@@ -6,10 +6,15 @@
  * Chrome shows no sharing indicator, and it works on every tab without being invoked on each one.
  *
  * Safety rules, because a mistake here silences the video:
- *  - a media element is only taken over when the page's audio context is actually running;
+ *  - the graph is only built on a page that actually has media, and media is only taken over once
+ *    the page's audio context is running;
  *  - the element's audio always has a path to the speakers: either bypassed (untouched) or
  *    processed, and the worklet falls back to the page's own audio when the model has nothing ready;
  *  - media that would be silenced by WebAudio (cross-origin without CORS) is left alone.
+ *
+ * The audio context starts suspended on pages Chrome has not seen a gesture on. Rather than give up,
+ * this keeps trying to resume on every gesture and on every media play event, so a page that is
+ * already playing sound starts processing as soon as the browser allows audio at all.
  */
 
 (function () {
@@ -30,16 +35,29 @@
   let bridge = null;
   let worker = null;
   let workerReady = false;
-  let scanning = null;
+  let scanning = false;
+  let resuming = false;
+  let okCount = 0;
   const attached = new Map();
+
+  // Everything the popup needs to say what is really happening, instead of guessing.
+  const diag = {
+    media: 0,
+    attached: 0,
+    ctx: 'none',
+    rate: 0,
+    worklet: 'none',
+    frames: 0,
+    skippedCors: 0,
+    skippedPageOwned: 0,
+    error: ''
+  };
 
   function log() {
     try { console.debug.apply(console, ['[MusicOff]'].concat(Array.from(arguments))); } catch (_) {}
   }
 
-  function resume() {
-    if (ctx && ctx.state === 'suspended') ctx.resume().catch(() => {});
-  }
+  const errText = (err) => (err && err.message) || String(err || '');
 
   function setRouting(processed) {
     if (!bypass || !outGain || !ctx) return;
@@ -56,7 +74,8 @@
     try {
       worker = new Worker(chrome.runtime.getURL('page-worker.js'), { type: 'module' });
     } catch (err) {
-      log('worker failed', err && err.message);
+      diag.error = 'worker: ' + errText(err);
+      log('worker failed', diag.error);
       return;
     }
     worker.onmessage = (event) => {
@@ -65,35 +84,80 @@
         workerReady = true;
         setRouting(true);
       } else if (msg.type === 'frame' && bridge) {
+        diag.frames++;
         bridge.port.postMessage({ type: 'frame', frame: msg.frame }, [msg.frame.buffer]);
       } else if (msg.type === 'error') {
         workerReady = false;
         setRouting(false);
-        log('model error', msg.error);
+        diag.error = 'model: ' + errText(msg.error);
+        log('model error', diag.error);
       }
     };
     worker.postMessage({ type: 'init', strength: settings.strength, protect: settings.protect });
   }
 
-  async function ensureGraph() {
-    if (ctx) {
-      resume();
-      return ctx.state === 'running';
+  /** Ask the browser to let the context run. Rejections are normal before the page has a gesture. */
+  async function tryResume() {
+    if (!ctx) return false;
+    diag.ctx = ctx.state;
+    if (ctx.state === 'running') return true;
+    if (resuming) return false;
+    resuming = true;
+    try {
+      await ctx.resume();
+    } catch (err) {
+      diag.error = 'resume: ' + errText(err);
     }
+    resuming = false;
+    diag.ctx = ctx.state;
+    return ctx.state === 'running';
+  }
+
+  /**
+   * Load the worklet. A strict page CSP can refuse the extension URL, so a blob copy of the same
+   * file is the second attempt.
+   */
+  async function addWorklet() {
+    const url = chrome.runtime.getURL('page-bridge.js');
+    try {
+      await ctx.audioWorklet.addModule(url);
+      diag.worklet = 'extension';
+      return true;
+    } catch (err) {
+      diag.worklet = 'extension-refused: ' + errText(err);
+    }
+    try {
+      const res = await fetch(url);
+      const code = await res.text();
+      const blobUrl = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+      await ctx.audioWorklet.addModule(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+      diag.worklet = 'blob';
+      return true;
+    } catch (err) {
+      diag.worklet = 'failed: ' + errText(err);
+      diag.error = diag.worklet;
+      return false;
+    }
+  }
+
+  async function ensureGraph() {
+    if (ctx) return true;
     try {
       ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
     } catch (_) {
-      return false;
+      try {
+        ctx = new AudioContext();
+      } catch (err) {
+        diag.error = 'context: ' + errText(err);
+        return false;
+      }
     }
-    try { await ctx.resume(); } catch (_) {}
-    if (ctx.state !== 'running') return false;
+    diag.rate = ctx.sampleRate;
+    diag.ctx = ctx.state;
+    ctx.addEventListener('statechange', () => { diag.ctx = ctx.state; });
 
-    try {
-      await ctx.audioWorklet.addModule(chrome.runtime.getURL('page-bridge.js'));
-    } catch (err) {
-      log('worklet failed', err && err.message);
-      return false;
-    }
+    if (!(await addWorklet())) return false;
 
     mixer = ctx.createGain();
     bypass = ctx.createGain();
@@ -134,7 +198,9 @@
     try {
       const url = new URL(src, location.href);
       if (url.origin === location.origin) return true;
-      return !!el.crossOrigin;
+      if (el.crossOrigin) return true;
+      diag.skippedCors++;
+      return false;
     } catch (_) {
       return false;
     }
@@ -146,33 +212,40 @@
       const source = ctx.createMediaElementSource(el);
       source.connect(mixer);
       attached.set(el, source);
-      log('attached', el.tagName, el.currentSrc ? 'media' : '');
+      okCount++;
+      log('attached', el.tagName);
     } catch (err) {
-      // Already connected to another context, or a tainted stream: never touch it again.
+      // The page already routes this element through its own WebAudio, or the stream is tainted.
       attached.set(el, null);
+      diag.skippedPageOwned++;
+      log('could not take over element', errText(err));
     }
   }
 
   function scan() {
     if (!ctx) return;
-    const media = document.querySelectorAll('video, audio');
-    for (const el of media) attach(el);
+    diag.media = document.querySelectorAll('video, audio').length;
+    for (const el of document.querySelectorAll('video, audio')) attach(el);
     for (const [el, source] of attached) {
       if (!el.isConnected) {
         try { source && source.disconnect(); } catch (_) {}
         attached.delete(el);
+        if (source) okCount--;
       }
     }
+    diag.attached = okCount;
   }
 
   async function start() {
     if (scanning) return;
+    diag.media = document.querySelectorAll('video, audio').length;
     // Nothing to do on a page with no media: no context, no model, no memory used.
-    if (!document.querySelector('video, audio')) return;
+    if (!diag.media) return;
     scanning = true;
     try {
-      const ready = await ensureGraph();
-      if (!ready) return;               // stays off until a gesture lets the context run
+      if (!(await ensureGraph())) return;
+      // Taking a media element into a suspended context would silence it, so wait for running.
+      if (!(await tryResume())) return;
       scan();
       setRouting(workerReady);
     } finally {
@@ -198,9 +271,15 @@
     if (!workerReady) startWorker();
     scan();
   };
+  // Autoplay policy: the context can only start once the page has seen a gesture. Media that is
+  // already playing means the page has had one, so play events are the main trigger.
   document.addEventListener('play', unlock, true);
-  document.addEventListener('click', unlock, true);
+  document.addEventListener('playing', unlock, true);
+  document.addEventListener('pointerdown', unlock, true);
   document.addEventListener('keydown', unlock, true);
+  document.addEventListener('click', unlock, true);
+  document.addEventListener('touchstart', unlock, true);
+  document.addEventListener('volumechange', unlock, true);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) unlock(); });
 
   // New media can appear at any time (single page apps, infinite feeds).
@@ -209,7 +288,12 @@
     observer.observe(document.documentElement || document, { childList: true, subtree: true });
   } catch (_) {}
 
-  setInterval(() => { if (enabled) { if (ctx) scan(); else start(); } }, 2000);
+  setInterval(() => {
+    if (!enabled) return;
+    if (!ctx) { start(); return; }
+    if (ctx.state !== 'running') { tryResume(); return; }
+    scan();
+  }, 1500);
 
   // ---- Settings and state --------------------------------------------------
 
@@ -233,16 +317,27 @@
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!msg || !msg.type) return false;
     if (msg.type === 'MO_PAGE_QUERY') {
+      scan();
       sendResponse({
-        attached: attached.size,
-        media: document.querySelectorAll('video, audio').length,
+        media: diag.media,
+        attached: diag.attached,
+        ctx: ctx ? ctx.state : 'none',
+        rate: ctx ? ctx.sampleRate : 0,
+        worklet: diag.worklet,
+        frames: diag.frames,
+        skippedCors: diag.skippedCors,
+        skippedPageOwned: diag.skippedPageOwned,
+        error: diag.error,
         running: !!(ctx && ctx.state === 'running'),
-        processing: !!(ctx && ctx.state === 'running' && workerReady)
+        processing: !!(ctx && ctx.state === 'running' && workerReady && diag.frames > 0)
       });
       return false;
     }
-    // Fullscreen helper for the tab-capture fallback: while a tab is being captured, an element's
-    // fullscreen request only gets windowed fullscreen, so the window is put into real fullscreen.
+    if (msg.type === 'MO_RETRY_AUDIO') {
+      // The popup can ask for another attempt; a real gesture is still needed to unlock sound.
+      start();
+      return false;
+    }
     if (msg.type === 'MO_FULLSCREEN_ON' || msg.type === 'MO_FULLSCREEN_OFF') return false;
     return false;
   });

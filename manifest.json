@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Music Off",
-  "version": "2.0.0",
+  "version": "1.0.0",
   "description": "Removes background music from web videos and keeps the speech, automatically on every tab you open, with no screen sharing indicator.",
   "minimum_chrome_version": "116",
   "permissions": [

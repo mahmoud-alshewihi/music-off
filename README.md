@@ -81,21 +81,44 @@ machine. Audio never leaves the browser.
 - Pages that already route their own media through WebAudio cannot be re-routed by an extension.
   The element is left untouched.
 - DRM-protected playback cannot be processed.
-- If a page never gets a click or key press, Chrome may keep its audio context suspended; the popup
-  says so, and the first click on the page fixes it.
+- If a page never gets a click or key press, Chrome keeps its audio context suspended. The extension
+  retries on every play event and gesture, so a page that is already playing sound starts as soon as
+  the browser allows audio. The popup shows the live state (media found / attached, context state,
+  frames processed) so it is never a guess.
+
+## What the model costs
+
+Measured on this machine, one thread, 20 seconds of audio through the shipped chain
+(`node test/measure-cpu.mjs`):
+
+| | processor time | RTF | share of one core | memory |
+|---|---|---|---|---|
+| RNNoise (shipped) | 179 ms | 0.009 | 0.9% | ~90 MB process, ~0.5 MB model |
+| DeepFilterNet 3 (native reference) | 1.24 s | 0.062 | 6.2% | 56 MB peak, 8 MB model |
+
+DeepFilterNet 3 removes far more music (-44.8 dB on music alone against -14.5 dB here) and costs
+about seven times the processor time in its own native build. Running it in a browser through ONNX
+Runtime Web would add interpreter overhead on top of that; the honest estimate is 20-30% of one core
+per tab rather than 1%. No openly licensed model lighter than DeepFilterNet 3 does real music
+separation: the light end of the range is RNNoise, which is what ships.
 
 ## Version history
 
-**2.0.0** - the in-page route. Every page processes its own video audio, so the extension works on
-every tab automatically and Chrome shows no sharing indicator. Tab capture is kept as an explicit
-fallback for pages the in-page route cannot reach.
+The manifest version stays at **1.0.0** - that is the number chrome://extensions shows, and it is
+deliberately not bumped from build to build. (A Web Store upload would need a higher number each
+time; loaded unpacked, the number is cosmetic.)
 
-**1.1.0** - more than one tab at a time through tab capture.
+**Current build - the in-page route.** Every page processes its own video audio, so the extension
+works on every tab automatically and Chrome shows no sharing indicator. Turning it on also injects
+into tabs that were already open. The audio context is created on the first media play or page
+gesture and keeps retrying until the browser allows sound. Tab capture is kept as an explicit
+fallback, and the popup only offers it when the in-page route is not processing.
 
-**1.0.1** - fixed total silence: the worker waited with `Atomics.waitAsync` on a `Uint32Array`, which
-throws, so the worker died while the tab was already muted.
+**Earlier build - tab capture only.** One tab at a time, then several through a shared ring buffer,
+with a sharing indicator Chrome forces on every captured tab.
 
-**1.0.0** - first release.
+**First build.** Fixed total silence: the worker waited with `Atomics.waitAsync` on a `Uint32Array`,
+which throws, so the worker died while the tab was already muted.
 
 ## Development
 

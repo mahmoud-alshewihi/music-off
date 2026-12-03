@@ -186,6 +186,25 @@ async function stopTab(tabId, immediate) {
   s.stream.getTracks().forEach((track) => { try { track.stop(); } catch (_) {} });
 }
 
+/**
+ * A stream id that was handed out but never consumed keeps the tab marked as shared and blocks the
+ * next capture with "Cannot capture a tab with an active stream". Consuming it and stopping it
+ * immediately gives the tab its state back.
+ */
+async function releaseStream(streamId) {
+  if (!streamId) return { ok: true, released: false };
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: streamId } },
+      video: false
+    });
+    stream.getTracks().forEach((track) => { try { track.stop(); } catch (_) {} });
+    return { ok: true, released: true };
+  } catch (err) {
+    return { ok: false, released: false, error: (err && err.message) || String(err) };
+  }
+}
+
 async function stopAll(immediate) {
   await Promise.all(Array.from(sessions.keys()).map((id) => stopTab(id, immediate)));
   if (vizTimer) clearInterval(vizTimer);
@@ -215,6 +234,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     case 'MO_ENGINE_STOP_TAB':
       stopTab(msg.tabId, false).then(() => sendResponse({ ok: true, count: sessions.size }));
+      return true;
+
+    case 'MO_ENGINE_RELEASE':
+      releaseStream(msg.streamId).then(sendResponse);
       return true;
 
     case 'MO_ENGINE_STOP_ALL':

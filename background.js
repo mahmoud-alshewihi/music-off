@@ -122,6 +122,8 @@ async function captureTab(tabId, streamId) {
 
   if (!res || !res.ok) {
     live.delete(tabId);
+    // The stream id was issued for this tab; consume and drop it so the tab is not left "shared".
+    await toEngine({ type: 'MO_ENGINE_RELEASE', streamId: streamId }, 4);
     throw new Error((res && res.error) || 'the audio engine did not start');
   }
 
@@ -171,6 +173,14 @@ function armWatchdog(tabId, rec) {
         .catch(() => {});
     });
   }, WATCHDOG_MS);
+}
+
+/** Release every capture this extension could still be holding, so no tab keeps a sharing badge. */
+async function releaseAllCaptures() {
+  try { await stopEverything(true); } catch (_) {}
+  try {
+    if (await hasOffscreen()) await chrome.offscreen.closeDocument();
+  } catch (_) {}
 }
 
 function injectHelper(tabId) {
@@ -223,6 +233,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       captureTab(msg.tabId, msg.streamId)
         .then(() => sendResponse({ ok: true, state: snapshot() }))
         .catch((err) => sendResponse({ ok: false, error: (err && err.message) || String(err) }));
+      return true;
+
+    case 'MO_RELEASE_STREAM':
+      ensureOffscreen()
+        .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_RELEASE', streamId: msg.streamId }, 4) : null))
+        .then((r) => sendResponse({ ok: !!(r && r.ok), released: !!(r && r.released) }))
+        .catch(() => sendResponse({ ok: false }));
       return true;
 
     case 'MO_REMOVE_TAB':
@@ -293,6 +310,44 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     const rec = live.get(tabId);
     if (rec) rec.title = info.title;
   }
+});
+
+// ── Reach every tab that plays sound ───────────────────────────────────────
+
+/**
+ * A tab that was already open when the extension was installed or reloaded has no content script.
+ * Injecting the same file into every web tab closes that gap; the file guards itself against running
+ * twice, so this is safe to repeat.
+ */
+async function injectEverywhere() {
+  const tabs = await chrome.tabs.query({}).catch(() => []);
+  for (const tab of tabs) {
+    if (!tab.id || !/^https?:/i.test(tab.url || '')) continue;
+    try {
+      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+    } catch (_) {}
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.mo_enabled) return;
+  if (changes.mo_enabled.newValue) {
+    // In-page is the only default path: nothing may be capturing a tab while it is on.
+    releaseAllCaptures().then(injectEverywhere);
+  } else {
+    releaseAllCaptures();
+  }
+});
+
+chrome.runtime.onStartup.addListener(() => {
+  chrome.storage.local.get(['mo_enabled'], (s) => {
+    if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere);
+  });
+});
+
+// A reloaded extension can inherit a tab capture from the previous session; drop it on wake.
+chrome.storage.local.get(['mo_enabled'], (s) => {
+  if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere);
 });
 
 // ── Keyboard shortcut: turn the extension on or off everywhere ─────────────

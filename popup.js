@@ -16,7 +16,10 @@ const I18N = {
     ready: 'مش شغال. دوس شغّل وهو هيشتغل على أي فيديو في أي تاب تلقائي.',
     noMedia: 'شغال. مفيش فيديو في الصفحة دي دلوقتي.',
     working: 'شغال على الفيديو في التاب دي.',
-    waiting: 'شغال، بس المتصفح مستني ضغطة على الصفحة عشان يسمح بالصوت.',
+    waiting: 'شغال، بس المتصفح لسه مش سامح بالصوت. دوس مرة جوه الصفحة أو شغّل الفيديو وهو هيكمل لوحده.',
+    waitingSound: 'ماسك الفيديو، بس لسه مفيش صوت خارج من الموديل. جرب تدوس جوه الصفحة.',
+    workingFrames: 'شغال على الفيديو في التاب دي.',
+    fallbackNeeded: 'الصوت مش بيتعالج في التاب دي. لو مش عايز تستنى: التقط صوت التاب',
     fallback: 'لو الصوت مش بيتشال: التقط صوت التاب',
     fallbackOn: 'التقاط صوت التاب شغال (المتصفح بيظهر علامة المشاركة)',
     strength: 'قوة إزالة الموسيقى',
@@ -28,6 +31,7 @@ const I18N = {
     about: 'Music Off - إضافة من تطويرنا. بتشغّل موديل RNNoise (رخصة BSD-3) مبني WebAssembly عن طريق @shiguredo/rnnoise-wasm (رخصة Apache-2.0). كل الحساب بيحصل على جهازك، مفيش أي صوت بيتبعت للنت. الكود مفتوح على GitHub.',
     errPage: 'الإضافة بتشتغل على صفحات الويب بس (http / https).',
     errStream: 'مقدرتش أبدأ التقاط التاب.',
+    errStreamBusy: 'التاب دي فيها التقاط شغال من قبل. استنى ثانية وجرب تاني.',
     errStart: 'حصل خطأ وأنا ببدأ.'
   },
   en: {
@@ -37,7 +41,10 @@ const I18N = {
     ready: 'Off. Press Start and it works on any video in any tab automatically.',
     noMedia: 'On. No video on this page right now.',
     working: 'Processing the video on this tab.',
-    waiting: 'On, but the browser is waiting for a click on the page before it allows audio.',
+    waiting: 'On, but the browser has not allowed audio yet. Click once inside the page or play the video and it picks up.',
+    waitingSound: 'Holding the video, but the model has not produced sound yet. Try clicking inside the page.',
+    workingFrames: 'Processing the video on this tab.',
+    fallbackNeeded: 'This tab is not being processed. Capture the tab instead:',
     fallback: 'Music still there? Capture this tab',
     fallbackOn: 'Tab capture is running (Chrome shows a sharing indicator)',
     strength: 'Music removal strength',
@@ -49,6 +56,7 @@ const I18N = {
     about: 'Music Off - built here from scratch. It runs the RNNoise model (BSD-3-Clause) compiled to WebAssembly by @shiguredo/rnnoise-wasm (Apache-2.0). Everything runs on your machine; no audio is uploaded. Source on GitHub.',
     errPage: 'Works on web pages only (http / https).',
     errStream: 'Could not start capturing this tab.',
+    errStreamBusy: 'This tab already has a capture running. Wait a second and try again.',
     errStart: 'Something went wrong while starting.'
   }
 };
@@ -75,6 +83,8 @@ function applyLang() {
   $('settingsTitle').textContent = t('settings');
   $('langLabel').textContent = t('lang');
   $('aboutText').textContent = t('about');
+  const v = chrome.runtime.getManifest().version;
+  $('buildInfo').textContent = 'v' + v + ' · ' + BUILD;
   $('fallbackBtn').textContent = t('fallback');
   document.querySelectorAll('#langSwitch button').forEach((b) => {
     b.classList.toggle('active', b.dataset.lang === lang);
@@ -104,6 +114,8 @@ function render() {
     setStatus(t('ready'), '');
   } else if (page && page.processing) {
     setStatus(t('working'), 'running');
+  } else if (page && page.attached > 0 && page.running) {
+    setStatus(t('waitingSound'), 'busy');
   } else if (page && page.running) {
     setStatus(t('noMedia'), 'running');
   } else if (page) {
@@ -112,12 +124,32 @@ function render() {
     setStatus(t('noMedia'), 'running');
   }
 
+  renderDiag();
+
   if (currentTab) {
     $('tabTitle').textContent = currentTab.title || currentTab.url || '';
     $('favicon').src = currentTab.favIconUrl || '';
     $('favicon').hidden = !currentTab.favIconUrl;
   }
   updateVizLoop();
+}
+
+function renderDiag() {
+  const el = $('diag');
+  if (!page) { el.hidden = true; return; }
+  const bits = [];
+  bits.push('media ' + (page.media || 0) + '/' + (page.attached || 0));
+  bits.push('ctx ' + (page.ctx || 'none') + (page.rate ? ' ' + Math.round(page.rate / 1000) + 'k' : ''));
+  bits.push('worklet ' + String(page.worklet || 'none').split(':')[0]);
+  bits.push('frames ' + (page.frames || 0));
+  if (page.skippedCors) bits.push('cors ' + page.skippedCors);
+  if (page.skippedPageOwned) bits.push('page-owned ' + page.skippedPageOwned);
+  if (page.error) bits.push('err ' + page.error.slice(0, 90));
+  el.textContent = bits.join(' · ');
+  el.hidden = false;
+
+  const fb = $('fallbackBtn');
+  fb.hidden = !(enabled && page && !page.processing);
 }
 
 function showError(msg) {
@@ -172,6 +204,15 @@ function getStreamId(tabId) {
   });
 }
 
+async function stopCapture(tabId) {
+  try { await chrome.runtime.sendMessage({ type: 'MO_REMOVE_TAB', tabId: tabId }); } catch (_) {}
+}
+
+/**
+ * Tab capture is the fallback, so it has to survive the two things that made it fail before:
+ * a capture left running from an earlier attempt ("Cannot capture a tab with an active stream")
+ * and the tab's own audio being handled in-page.
+ */
 async function captureTab() {
   showError('');
   if (!currentTab || !/^https?:/i.test(currentTab.url || '')) {
@@ -180,12 +221,28 @@ async function captureTab() {
   }
   busy = true;
   render();
+  const tabId = currentTab.id;
+  let streamId = null;
   try {
-    const streamId = await getStreamId(currentTab.id);
-    const resp = await chrome.runtime.sendMessage({ type: 'MO_START', tabId: currentTab.id, streamId: streamId });
+    await stopCapture(tabId);
+    await new Promise((r) => setTimeout(r, 150));
+    try {
+      streamId = await getStreamId(tabId);
+    } catch (err) {
+      if (!/active stream/i.test((err && err.message) || '')) throw err;
+      // The browser still holds a stream for this tab: drop everything, then ask again.
+      await chrome.runtime.sendMessage({ type: 'MO_STOP' }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 700));
+      streamId = await getStreamId(tabId).catch(() => { throw new Error(t('errStreamBusy')); });
+    }
+    const resp = await chrome.runtime.sendMessage({ type: 'MO_START', tabId: tabId, streamId: streamId });
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || t('errStart'));
     setStatus(t('fallbackOn'), 'running');
   } catch (err) {
+    // Never leave a stream id unconsumed: that is what marks the tab as shared and blocks the next try.
+    if (streamId) {
+      await chrome.runtime.sendMessage({ type: 'MO_RELEASE_STREAM', streamId: streamId }).catch(() => {});
+    }
     showError(t('errStream') + (err && err.message ? ' (' + err.message + ')' : ''));
   } finally {
     busy = false;
@@ -275,6 +332,10 @@ $('langSwitch').addEventListener('click', (e) => {
   chrome.storage.local.set({ mo_lang: lang });
   applyLang();
 });
+
+setInterval(() => { if (!busy) refresh(); }, 1200);
+
+const BUILD = '2026-12-03 in-page';
 
 (async function boot() {
   const stored = await chrome.storage.local.get(['mo_lang']).catch(() => ({}));

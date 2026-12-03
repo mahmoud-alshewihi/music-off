@@ -14,10 +14,14 @@ const sent = [];
 const muteCalls = [];
 const tabState = { 1: { muted: false } };
 
+const storageListeners = [];
+const injected = [];
+
 globalThis.chrome = {
   runtime: {
     onMessage: { addListener: (fn) => listeners.push(fn) },
     onInstalled: { addListener: () => {} },
+    onStartup: { addListener: () => {} },
     sendMessage: async (msg) => {
       sent.push(msg);
       if (msg.type === 'MO_ENGINE_START') return { ok: true, count: 1 };
@@ -27,7 +31,10 @@ globalThis.chrome = {
     },
     getURL: (p) => 'chrome-extension://test/' + p
   },
-  storage: { local: { get: (keys, cb) => cb({}), set: () => {} } },
+  storage: {
+    local: { get: (keys, cb) => cb({}), set: () => {} },
+    onChanged: { addListener: (fn) => storageListeners.push(fn) }
+  },
   tabs: {
     get: async (id) => ({ id, title: 'Tab ' + id, mutedInfo: { muted: tabState[id] ? tabState[id].muted : false } }),
     update: async (id, props) => {
@@ -42,7 +49,7 @@ globalThis.chrome = {
     onUpdated: { addListener: () => {} }
   },
   offscreen: { hasDocument: async () => true, createDocument: async () => {} },
-  scripting: { executeScript: async () => {} },
+  scripting: { executeScript: async (opts) => { injected.push(opts.target.tabId); } },
   commands: { onCommand: { addListener: () => {} } },
   windows: { get: () => {}, update: async () => {} },
   tabCapture: { getMediaStreamId: (opts, cb) => cb('stream-1') }
@@ -85,5 +92,13 @@ assert.strictEqual(stateAfterError.tabs.length, 0);
 await send({ type: 'MO_STATUS', state: 'active', tabId: 99 });
 assert.deepStrictEqual(muteCalls, [[1, true], [1, false]], 'an unknown tab must not be muted');
 
-console.log('background test passed: mute only after sound, error restores audio, unknown tabs ignored');
+// Turning the extension on must reach tabs that were already open, not only new page loads.
+assert.ok(storageListeners.length > 0, 'background listens for the on/off switch');
+injected.length = 0;   // the capture path above already injected its own helper
+storageListeners.forEach((fn) => fn({ mo_enabled: { newValue: true } }, 'local'));
+await new Promise((r) => setTimeout(r, 20));
+assert.deepStrictEqual(injected, [1], 'enabling must inject into tabs that are already open: ' + JSON.stringify(injected));
+
+console.log('background test passed: mute only after sound, error restores audio, unknown tabs ignored, '
+  + 'every open tab reached on enable');
 process.exit(0);

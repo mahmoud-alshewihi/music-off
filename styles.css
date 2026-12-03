@@ -71,6 +71,16 @@ body {
 .status.running { color: var(--ok); }
 .status.busy { color: #ffd166; }
 .status.error { color: var(--err); }
+.diag {
+  margin: 2px 18px 6px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--muted, #9b93b5);
+  text-align: center;
+  direction: ltr;
+  font-variant-numeric: tabular-nums;
+}
+.diag[hidden] { display: none; }
 
 .viz {
   width: 100%;
