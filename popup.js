@@ -16,7 +16,9 @@ const I18N = {
     ready: 'مش شغال. دوس شغّل وهو هيشتغل على أي فيديو في أي تاب تلقائي.',
     noMedia: 'شغال. مفيش فيديو في الصفحة دي دلوقتي.',
     working: 'شغال على الفيديو في التاب دي.',
-    waiting: 'شغال، بس المتصفح لسه مش سامح بالصوت. دوس مرة جوه الصفحة أو شغّل الفيديو وهو هيكمل لوحده.',
+    waiting: 'المتصفح رافض يشغّل الصوت في الصفحة دي. اضغط مرة واحدة جوه الصفحة وهو هيشتغل لوحده بعدها.',
+    waitingNoGesture: 'الصفحة دي ما اتلمستش خالص (مفيش أي ضغطة عليها). اضغط مرة جوه الصفحة وبس.',
+    waitingHasGesture: 'الصفحة فيها ضغطات فعلًا والمتصفح لسه رافض يشغّل الصوت: دي مشكلة في طريقة الإضافة، ابعتلي الصورة دي.',
     waitingSound: 'ماسك الفيديو، بس لسه مفيش صوت خارج من الموديل. جرب تدوس جوه الصفحة.',
     workingFrames: 'شغال على الفيديو في التاب دي.',
     fallbackNeeded: 'الصوت مش بيتعالج في التاب دي. لو مش عايز تستنى: التقط صوت التاب',
@@ -43,7 +45,9 @@ const I18N = {
     ready: 'Off. Press Start and it works on any video in any tab automatically.',
     noMedia: 'On. No video on this page right now.',
     working: 'Processing the video on this tab.',
-    waiting: 'On, but the browser has not allowed audio yet. Click once inside the page or play the video and it picks up.',
+    waiting: 'The browser has not allowed audio on this page. Click once inside the page and it starts by itself.',
+    waitingNoGesture: 'This page has never been clicked at all. One click inside the page is needed.',
+    waitingHasGesture: 'The page has had clicks and the browser still refuses audio: that is my bug, send me this screenshot.',
     waitingSound: 'Holding the video, but the model has not produced sound yet. Try clicking inside the page.',
     workingFrames: 'Processing the video on this tab.',
     fallbackNeeded: 'This tab is not being processed. Capture the tab instead:',
@@ -127,7 +131,10 @@ function render() {
   } else if (page && page.running) {
     setStatus(t('noMedia'), 'running');
   } else if (page) {
-    setStatus(t('waiting'), 'busy');
+    // This line is the one that decides the next step, so it says which of the two cases it is.
+    if (page.userActive === true) setStatus(t('waitingHasGesture'), 'error');
+    else if (page.userActive === false) setStatus(t('waitingNoGesture'), 'busy');
+    else setStatus(t('waiting'), 'busy');
   } else {
     setStatus(t('noMedia'), 'running');
   }
