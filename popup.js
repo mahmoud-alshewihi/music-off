@@ -153,6 +153,8 @@ function renderDiag() {
   bits.push('frames ' + (page.frames || 0));
   if (page.skippedCors) bits.push('cors ' + page.skippedCors);
   if (page.tapped) bits.push('tapped ' + page.tapped);
+  if (page.userActive != null) bits.push('gesture ' + (page.userActive ? 'yes' : 'no'));
+  if (page.resumeTries) bits.push('resume tries ' + page.resumeTries);
   if (page.skippedPageOwned) bits.push('page-owned ' + page.skippedPageOwned);
   if (page.error) bits.push('err ' + page.error.slice(0, 90));
   el.textContent = bits.join(' · ');

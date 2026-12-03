@@ -53,6 +53,8 @@
     skippedCors: 0,
     skippedPageOwned: 0,
     tapped: 0,
+    userActive: null,
+    resumeTries: 0,
     error: ''
   };
 
@@ -185,7 +187,13 @@
     diag.ctx = ctx.state;
     ctx.addEventListener('statechange', () => { diag.ctx = ctx.state; });
 
+    // Ask for sound immediately, while this still runs inside whatever event started us: Chrome only
+    // lets a context start from a gesture, and that chance is gone once we await anything.
+    diag.resumeTries++;
+    const resumed = ctx.resume().catch((err) => { diag.error = 'resume: ' + errText(err); });
+
     if (!(await addWorklet())) return false;
+    await resumed;
 
     mixer = ctx.createGain();
     bypass = ctx.createGain();
@@ -310,6 +318,8 @@
 
   const unlock = () => {
     if (!enabled) return;
+    // Try to start the context in this task first: after an await the gesture is gone.
+    if (ctx && ctx.state === 'suspended') { diag.resumeTries++; ctx.resume().catch(() => {}); }
     if (!ctx || ctx.state !== 'running') { start(); return; }
     if (!workerReady) startWorker();
     scan();
@@ -323,6 +333,9 @@
   document.addEventListener('click', unlock, true);
   document.addEventListener('touchstart', unlock, true);
   document.addEventListener('volumechange', unlock, true);
+  document.addEventListener('mouseup', unlock, true);
+  document.addEventListener('pointerup', unlock, true);
+  document.addEventListener('scroll', unlock, true);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) unlock(); });
 
   // New media can appear at any time (single page apps, infinite feeds).
@@ -374,6 +387,8 @@
         skippedCors: diag.skippedCors,
         skippedPageOwned: diag.skippedPageOwned,
         tapped: diag.tapped,
+        userActive: navigator.userActivation ? !!navigator.userActivation.hasBeenActive : null,
+        resumeTries: diag.resumeTries,
         error: diag.error,
         running: !!(ctx && ctx.state === 'running'),
         processing: !!(ctx && ctx.state === 'running' && workerReady && diag.frames > 0)
