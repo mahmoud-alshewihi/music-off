@@ -281,7 +281,7 @@ function connectEnginePort() {
   try {
     enginePort = chrome.runtime.connect({ name: 'mo-engine' });
     enginePort.onMessage.addListener((msg) => {
-      if (msg && msg.type === 'peer' && msg.port) attachPeer(msg.port, msg.tabId);
+      if (msg && msg.type === 'peer' && msg.port) attachPeer(msg.port, msg.tabId, msg.key);
     });
     enginePort.onDisconnect.addListener(() => { enginePort = null; });
     enginePort.postMessage({ type: 'ready' });
@@ -291,14 +291,14 @@ function connectEnginePort() {
   return enginePort;
 }
 
-function attachPeer(peer, tabId) {
-  const id = tabId == null ? 0 : tabId;
+function attachPeer(peer, tabId, key) {
+  const id = key != null ? key : (tabId == null ? 0 : tabId);
   peerPorts.set(id, peer);
   peer.onmessage = (event) => onPeerMessage(event.data, peer, id);
   if (peer.start) peer.start();
   try { peer.postMessage({ type: 'hello' }); } catch (_) {}
   // Tell the service worker the port really arrived, so it can stop forwarding frames itself.
-  try { if (enginePort) enginePort.postMessage({ type: 'peer-ready', tabId: id }); } catch (_) {}
+  try { if (enginePort) enginePort.postMessage({ type: 'peer-ready', tabId: tabId, key: id }); } catch (_) {}
 }
 
 const pathCounts = { peer: 0, worker: 0 };
@@ -310,7 +310,7 @@ function setMixFrom(value) {
   }
 }
 
-function onPeerMessage(msg, peer, tabId) {
+function onPeerMessage(msg, peer, key) {
   if (!msg || !msg.type) return;
   if (msg.type !== 'frame') return;
   // The strength rides on every batch: a settings message that arrives before the engine document
@@ -377,7 +377,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return false;
       }
       const count = input.length / frameSamples;
-      const st = pageStreamFor(msg.tabId);
+      const st = pageStreamFor(msg.key != null ? msg.key : msg.tabId);
       st.mix = pageMix;
       if (!st.mixes.includes(pageMix)) st.mixes.push(pageMix);
       st.backlog += count;
@@ -421,7 +421,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     case 'MO_ENGINE_PAGE_STOP':
-      dropPageStream(msg.tabId);
+      dropPageStream(msg.key != null ? msg.key : msg.tabId);
       sendResponse({ ok: true });
       return false;
 

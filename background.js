@@ -354,13 +354,18 @@ chrome.runtime.onConnect.addListener((port) => {
 
   if (port.name !== 'mo-page') return;
   const tabId = port.sender && port.sender.tab ? port.sender.tab.id : null;
+  // Every frame on a page has its own port, and one frame's frames must not share engine state with
+  // another's: the model's caches are order-dependent, so two interleaved streams corrupt both. The
+  // key names a frame, not just a tab.
+  const frameId = port.sender && typeof port.sender.frameId === 'number' ? port.sender.frameId : 0;
+  const streamKey = (tabId == null ? 'tab' : tabId) + ':' + frameId;
   // No local copy: a port whose settings message never arrived used to leave this null, and every
   // frame then reached the engine with no strength at all.
 
   const handOff = () => {
     if (!enginePort) return false;
     try {
-      enginePort.postMessage({ type: 'peer', port: port, tabId: tabId }, [port]);
+      enginePort.postMessage({ type: 'peer', port: port, tabId: tabId, key: streamKey }, [port]);
       self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 };
       self.__moPorts.ok++;
       return true;
@@ -386,14 +391,14 @@ chrome.runtime.onConnect.addListener((port) => {
       if (msg.settings && typeof msg.settings === 'object') Object.assign(settings, msg.settings);
       warmEngine();
       ensureOffscreen()
-        .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_SETTINGS', tabId: tabId, settings: settings }, 2) : null))
+        .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_SETTINGS', tabId: tabId, key: streamKey, settings: settings }, 2) : null))
         .catch(() => {});
       return;
     }
 
     if (msg.type !== 'frame' || tabId == null) return;
     ensureOffscreen()
-      .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_FRAME', tabId: tabId, frame: msg.frame, settings: settings, strength: msg.strength }, 6) : null))
+      .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_FRAME', tabId: tabId, key: streamKey, frame: msg.frame, settings: settings, strength: msg.strength }, 6) : null))
       .then((res) => {
         if (res && res.ok) port.postMessage({ type: 'frame', frame: res.frame });
         else port.postMessage({ type: 'error', error: (res && res.error) || 'the engine did not answer' });
