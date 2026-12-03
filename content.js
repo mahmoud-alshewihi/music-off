@@ -27,7 +27,7 @@
   const CHANNELS = 2;
 
   let enabled = false;
-  let settings = { strength: 90, protect: true };
+  let settings = { strength: 100, protect: false, gate: true };
   let ctx = null;
   let mixer = null;
   let bypass = null;
@@ -93,7 +93,7 @@
         log('model error', diag.error);
       }
     };
-    worker.postMessage({ type: 'init', strength: settings.strength, protect: settings.protect });
+    worker.postMessage({ type: 'init', strength: settings.strength, protect: settings.protect, gate: settings.gate });
   }
 
   /** Ask the browser to let the context run. Rejections are normal before the page has a gesture. */
@@ -297,9 +297,10 @@
 
   // ---- Settings and state --------------------------------------------------
 
-  chrome.storage.local.get(['mo_enabled', 'mo_strength', 'mo_protect'], (stored) => {
+  chrome.storage.local.get(['mo_enabled', 'mo_strength', 'mo_protect', 'mo_gate'], (stored) => {
     if (typeof stored.mo_strength === 'number') settings.strength = stored.mo_strength;
     if (typeof stored.mo_protect === 'boolean') settings.protect = stored.mo_protect;
+    if (typeof stored.mo_gate === 'boolean') settings.gate = stored.mo_gate;
     enabled = !!stored.mo_enabled;
     applyState();
   });
@@ -312,6 +313,7 @@
     }
     if (changes.mo_strength && worker) worker.postMessage({ type: 'strength', value: changes.mo_strength.newValue });
     if (changes.mo_protect && worker) worker.postMessage({ type: 'protect', value: changes.mo_protect.newValue });
+    if (changes.mo_gate && worker) worker.postMessage({ type: 'gate', value: changes.mo_gate.newValue });
   });
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {

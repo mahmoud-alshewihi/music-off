@@ -28,7 +28,7 @@ self.onmessage = async (event) => {
     try {
       if (!model) model = await Rnnoise.load();
       const states = [model.createDenoiseState(), model.createDenoiseState()];
-      chain = new FrameChain(states, { strength: msg.strength, protect: msg.protect });
+      chain = new FrameChain(states, { strength: msg.strength, protect: msg.protect, gate: msg.gate !== false });
       self.postMessage({ type: 'ready' });
     } catch (err) {
       fail(err);
@@ -38,6 +38,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === 'strength' && chain) { chain.setStrength(msg.value); return; }
   if (msg.type === 'protect' && chain) { chain.setProtect(msg.value); return; }
+  if (msg.type === 'gate' && chain) { chain.setGate(msg.value); return; }
 
   if (msg.type === 'frame' && chain && msg.frame) {
     try {

@@ -249,6 +249,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       sendResponse({ ok: true });
       return false;
 
+    case 'MO_ENGINE_GATE':
+      for (const s of sessions.values()) s.worker.postMessage({ type: 'gate', value: msg.value });
+      sendResponse({ ok: true });
+      return false;
+
     case 'MO_ENGINE_PROTECT':
       for (const s of sessions.values()) s.worker.postMessage({ type: 'protect', value: msg.value });
       sendResponse({ ok: true });

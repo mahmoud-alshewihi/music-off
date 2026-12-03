@@ -86,6 +86,29 @@ machine. Audio never leaves the browser.
   the browser allows audio. The popup shows the live state (media found / attached, context state,
   frames processed) so it is never a guess.
 
+## Why another extension removes the music completely
+
+A tab-capture extension that does remove music on short videos (NoMusic, ISC-licensed) does not use a
+better model than the one here. It runs FastEnhancer (MIT, `aask1357/fastenhancer`) and then RNNoise,
+and the stage that actually makes the music disappear is a **speech gate** on top of RNNoise's own
+speech probability: frames the model calls "no speech" are faded to silence instead of being turned
+down. Measured here on speech with music over it:
+
+| configuration | music alone | voice kept (SI-SDR) | music left under speech at +6 dB |
+|---|---|---|---|
+| one model pass, no gate (the build before this) | -10.4 dB | 12.7 dB | -2.4 dB |
+| one pass + speech gate | **-25.5 dB** | 11.1 dB | **-4.4 dB** |
+| two passes + gate | -26.8 dB | 7.0 dB | -0.8 dB |
+
+The gate is worth about 15 dB of extra music removal and costs almost nothing in voice quality; a
+second model pass costs a lot of voice quality for almost no extra music removal, so it is not used.
+`node test/gate-bench.mjs` reproduces the table.
+
+FastEnhancer was measured too (48 kHz, 512-sample hop, ONNX): -16.9 dB on music alone, 8.9% of one
+core at single-thread speed in native onnxruntime. It is not shipped: the gate reaches a better
+result with the model already here, and adding it would add ~6 MB of runtime plus model per tab. Its
+licence (MIT, Copyright (c) 2025 AHN Sung Hwan) allows shipping it later with attribution if wanted.
+
 ## What the model costs
 
 Measured on this machine, one thread, 20 seconds of audio through the shipped chain

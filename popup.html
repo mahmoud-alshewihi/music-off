@@ -35,8 +35,18 @@
           <label for="strength" id="strengthLabel">قوة إزالة الموسيقى</label>
           <span class="value" id="strengthValue">90%</span>
         </div>
-        <input type="range" id="strength" min="0" max="100" step="5" value="90" />
+        <input type="range" id="strength" min="0" max="100" step="5" value="100" />
         <p class="hint" id="strengthHint">100% = الموديل لوحده. أقل = بيرجّع جزء من الصوت الأصلي.</p>
+      </div>
+
+      <div class="switch-row">
+        <div>
+          <span id="gateLabel">إسكات الموسيقى</span>
+          <p class="hint" id="gateHint">الموسيقى اللي مفيش كلام فوقها بتتسكت خالص، مش بتتخفّض بس. أطفيه لو عايز تسمع كل حاجة.</p>
+        </div>
+        <button class="toggle on" id="gateToggle" role="switch" aria-checked="true">
+          <span class="thumb"></span>
+        </button>
       </div>
 
       <div class="switch-row">
@@ -44,7 +54,7 @@
           <span id="protectLabel">حماية الصوت الضعيف</span>
           <p class="hint" id="protectHint">لو الموديل خفّض الكلام، بيرجّع من الصوت الأصلي لحد حد أدنى.</p>
         </div>
-        <button class="toggle on" id="protectToggle" role="switch" aria-checked="true">
+        <button class="toggle" id="protectToggle" role="switch" aria-checked="false">
           <span class="thumb"></span>
         </button>
       </div>

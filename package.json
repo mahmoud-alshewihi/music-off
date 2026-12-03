@@ -11,6 +11,7 @@
     "test:page": "node test/page-test.mjs",
     "test:nocap": "node test/no-capture-test.mjs",
     "test:bg": "node test/background-test.mjs",
-    "test:all": "node test/ring-test.mjs && node test/bridge-test.mjs && node test/page-test.mjs && node test/background-test.mjs && node test/no-capture-test.mjs && node test/bench.mjs"
+    "test:all": "node test/ring-test.mjs && node test/bridge-test.mjs && node test/page-test.mjs && node test/background-test.mjs && node test/no-capture-test.mjs && node test/bench.mjs",
+    "test:gate": "node test/gate-bench.mjs"
   }
 }

@@ -15,7 +15,7 @@
 
 'use strict';
 
-const DEFAULTS = { strength: 90, protect: true };
+const DEFAULTS = { strength: 100, protect: false };
 const WATCHDOG_MS = 12000;
 
 let settings = Object.assign({}, DEFAULTS);
@@ -254,6 +254,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       settings.strength = Math.max(0, Math.min(100, Math.round(Number(msg.value) || 0)));
       persist();
       toEngine({ type: 'MO_ENGINE_STRENGTH', value: settings.strength }, 2);
+      sendResponse({ ok: true });
+      return false;
+
+    case 'MO_SET_GATE':
+      toEngine({ type: 'MO_ENGINE_GATE', value: !!msg.value }, 2);
       sendResponse({ ok: true });
       return false;
 

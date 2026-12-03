@@ -99,7 +99,7 @@ self.onmessage = async (event) => {
     try {
       if (!model) model = await Rnnoise.load();
       const states = [model.createDenoiseState(), model.createDenoiseState()];
-      chain = new FrameChain(states, { strength: msg.strength, protect: msg.protect });
+      chain = new FrameChain(states, { strength: msg.strength, protect: msg.protect, gate: msg.gate !== false });
       ringIn = makeRing(msg.inSab);
       ringOut = makeRing(msg.outSab);
       self.postMessage({ type: 'WORKER_READY' });
@@ -112,6 +112,7 @@ self.onmessage = async (event) => {
 
   if (msg.type === 'strength' && chain) chain.setStrength(msg.value);
   if (msg.type === 'protect' && chain) chain.setProtect(msg.value);
+  if (msg.type === 'gate' && chain) chain.setGate(msg.value);
   if (msg.type === 'stop') {
     running = false;
     if (ringIn) Atomics.notify(ringIn.notify, 0);

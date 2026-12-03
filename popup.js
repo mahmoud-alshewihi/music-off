@@ -24,6 +24,8 @@ const I18N = {
     fallbackOn: 'التقاط صوت التاب شغال (المتصفح بيظهر علامة المشاركة)',
     strength: 'قوة إزالة الموسيقى',
     strengthHint: '100% = الموديل لوحده. أقل = بيرجّع نسبة من الصوت الأصلي فالصوت يبقى أطبيعي.',
+    gate: 'إسكات الموسيقى',
+    gateHint: 'الموسيقى اللي مفيش كلام فوقها بتتسكت خالص، مش بتتخفّض بس. أطفيه لو عايز تسمع كل حاجة.',
     protect: 'حماية الصوت الضعيف',
     protectHint: 'لو الموديل خفّض الكلام أو شاله، بيرجّع من الصوت الأصلي لحد حد أدنى بدل ما يسكته.',
     settings: 'إعدادات',
@@ -49,6 +51,8 @@ const I18N = {
     fallbackOn: 'Tab capture is running (Chrome shows a sharing indicator)',
     strength: 'Music removal strength',
     strengthHint: '100% = model only. Lower mixes part of the original audio back in, which sounds more natural.',
+    gate: 'Silence the music',
+    gateHint: 'Music with no voice over it is muted completely, not just turned down. Turn it off to hear everything.',
     protect: 'Protect quiet speech',
     protectHint: 'When the model drops or ducks the voice, mix the original back in down to a minimum level.',
     settings: 'Settings',
@@ -63,7 +67,7 @@ const I18N = {
 
 let lang = 'ar';
 let enabled = false;
-let settings = { strength: 90, protect: true };
+let settings = { strength: 100, protect: false, gate: true };
 let page = null;
 let busy = false;
 let vizTimer = null;
@@ -78,6 +82,8 @@ function applyLang() {
   $('subtitle').textContent = t('subtitle');
   $('strengthLabel').textContent = t('strength');
   $('strengthHint').textContent = t('strengthHint');
+  $('gateLabel').textContent = t('gate');
+  $('gateHint').textContent = t('gateHint');
   $('protectLabel').textContent = t('protect');
   $('protectHint').textContent = t('protectHint');
   $('settingsTitle').textContent = t('settings');
@@ -104,6 +110,8 @@ function render() {
   $('strengthValue').textContent = settings.strength + '%';
   $('protectToggle').classList.toggle('on', !!settings.protect);
   $('protectToggle').setAttribute('aria-checked', settings.protect ? 'true' : 'false');
+  $('gateToggle').classList.toggle('on', !!settings.gate);
+  $('gateToggle').setAttribute('aria-checked', settings.gate ? 'true' : 'false');
 
   const power = $('powerBtn');
   power.disabled = busy;
@@ -171,10 +179,11 @@ async function readPage() {
 async function refresh() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   currentTab = tabs && tabs[0] ? tabs[0] : null;
-  const stored = await chrome.storage.local.get(['mo_enabled', 'mo_strength', 'mo_protect']).catch(() => ({}));
+  const stored = await chrome.storage.local.get(['mo_enabled', 'mo_strength', 'mo_protect', 'mo_gate']).catch(() => ({}));
   enabled = !!(stored && stored.mo_enabled);
   if (stored && typeof stored.mo_strength === 'number') settings.strength = stored.mo_strength;
   if (stored && typeof stored.mo_protect === 'boolean') settings.protect = stored.mo_protect;
+  if (stored && typeof stored.mo_gate === 'boolean') settings.gate = stored.mo_gate;
   await readPage();
   render();
 }
@@ -313,6 +322,13 @@ $('strength').addEventListener('input', (e) => {
   e.target.style.setProperty('--fill', v + '%');
   chrome.storage.local.set({ mo_strength: v });
   chrome.runtime.sendMessage({ type: 'MO_SET_STRENGTH', value: v }).catch(() => {});
+});
+
+$('gateToggle').addEventListener('click', () => {
+  settings.gate = !settings.gate;
+  render();
+  chrome.storage.local.set({ mo_gate: settings.gate });
+  chrome.runtime.sendMessage({ type: 'MO_SET_GATE', value: settings.gate }).catch(() => {});
 });
 
 $('protectToggle').addEventListener('click', () => {

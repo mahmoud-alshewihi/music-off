@@ -14,6 +14,46 @@
 
 export const FRAME = 480;
 
+/**
+ * SpeechGate - the stage that actually removes music instead of lowering it.
+ *
+ * The model reports how likely each frame is to be speech. Music with no voice over it scores low,
+ * so those frames are faded out; frames with a voice keep full level. Without this stage the model
+ * only turns the music down, which is exactly what was still audible.
+ */
+export class SpeechGate {
+  constructor(options = {}) {
+    this.lo = 0.3;             // at or below this speech probability the frame is muted
+    this.hi = 0.6;             // at or above it the frame passes untouched
+    this.attack = 0.2;         // how fast the gate opens (per frame)
+    this.release = 0.06;       // how fast it closes; slower so words do not chop
+    this.enabled = options.gate !== false;
+    this.gain = 0;
+    if (options.attack != null) this.attack = options.attack;
+    if (options.release != null) this.release = options.release;
+  }
+
+  setEnabled(on) {
+    this.enabled = !!on;
+    if (!this.enabled) this.gain = 1;
+  }
+
+  /** @param {number} vad speech probability for this frame @returns {number} gain to apply */
+  step(vad) {
+    if (!this.enabled) {
+      this.gain = 1;
+      return 1;
+    }
+    let target;
+    if (vad >= this.hi) target = 1;
+    else if (vad <= this.lo) target = 0;
+    else target = (vad - this.lo) / (this.hi - this.lo);
+    const a = target > this.gain ? this.attack : this.release;
+    this.gain += (target - this.gain) * a;
+    return this.gain;
+  }
+}
+
 export class BlendGuard {
   constructor(options = {}) {
     this.strength = 0.85;      // 1 = model only, 0 = untouched original

@@ -37,6 +37,7 @@ const db = (x) => 20 * Math.log10(Math.max(1e-12, x));
 const model = await Rnnoise.load();
 
 function runChain(signal, options) {
+  options = Object.assign({ gate: false }, options);
   const states = [model.createDenoiseState(), model.createDenoiseState()];
   const chain = new FrameChain(states, options);
   const frames = Math.floor(signal.length / FRAME);
