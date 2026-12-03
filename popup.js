@@ -25,14 +25,13 @@ const I18N = {
     fallback: 'لو الصوت مش بيتشال: التقط صوت التاب',
     fallbackOn: 'التقاط صوت التاب شغال (المتصفح بيظهر علامة المشاركة)',
     strength: 'قوة إزالة الموسيقى',
-    strengthHint: '100% = الموديل لوحده. أقل = بيرجّع نسبة من الصوت الأصلي فالصوت يبقى أطبيعي.',
-    gate: 'إسكات الموسيقى',
-    gateHint: 'الموسيقى اللي مفيش كلام فوقها بتتسكت خالص، مش بتتخفّض بس. أطفيه لو عايز تسمع كل حاجة.',
-    protect: 'حماية الصوت الضعيف',
-    protectHint: 'لو الموديل خفّض الكلام أو شاله، بيرجّع من الصوت الأصلي لحد حد أدنى بدل ما يسكته.',
+    strengthHint: 'قوي = الموسيقى تختفي أكتر، بس الغنا بيتشال معاها: الموديل بيشيل كل حاجة مش كلام. متوازن = نص الموديل ونص الصوت الأصلي، الغنا بيفضل مسموع والموسيقى بتقل النص. خفيف = الموسيقى بتقل شوية والصوت بيفضل طبيعي.',
+    segLight: 'خفيف',
+    segBalanced: 'متوازن',
+    segStrong: 'قوي',
     settings: 'إعدادات',
     lang: 'اللغة',
-    about: 'Music Off - إضافة من تطويرنا. بتشغّل موديل RNNoise (رخصة BSD-3) مبني WebAssembly عن طريق @shiguredo/rnnoise-wasm (رخصة Apache-2.0). كل الحساب بيحصل على جهازك، مفيش أي صوت بيتبعت للنت. الكود مفتوح على GitHub.',
+    about: 'Music Off - إضافة من تطويرنا. بتشغّل موديل FastEnhancer (رخصة MIT، حقوق AHN Sung Hwan) عن طريق onnxruntime-web (رخصة MIT) على WebAssembly. كل الحساب بيحصل على جهازك، مفيش أي صوت بيتبعت للنت. الكود مفتوح على GitHub.',
     errPage: 'الإضافة بتشتغل على صفحات الويب بس (http / https).',
     errStream: 'مقدرتش أبدأ التقاط التاب.',
     errStreamBusy: 'التاب دي فيها التقاط شغال من قبل. استنى ثانية وجرب تاني.',
@@ -54,14 +53,13 @@ const I18N = {
     fallback: 'Music still there? Capture this tab',
     fallbackOn: 'Tab capture is running (Chrome shows a sharing indicator)',
     strength: 'Music removal strength',
-    strengthHint: '100% = model only. Lower mixes part of the original audio back in, which sounds more natural.',
-    gate: 'Silence the music',
-    gateHint: 'Music with no voice over it is muted completely, not just turned down. Turn it off to hear everything.',
-    protect: 'Protect quiet speech',
-    protectHint: 'When the model drops or ducks the voice, mix the original back in down to a minimum level.',
+    strengthHint: 'Strong removes the most music, and removes singing with it: the model takes out anything that is not speech. Balanced is half model and half your original audio, so vocals stay audible and the music drops by about half. Light takes a little music off and leaves the voice untouched.',
+    segLight: 'Light',
+    segBalanced: 'Balanced',
+    segStrong: 'Strong',
     settings: 'Settings',
     lang: 'Language',
-    about: 'Music Off - built here from scratch. It runs the RNNoise model (BSD-3-Clause) compiled to WebAssembly by @shiguredo/rnnoise-wasm (Apache-2.0). Everything runs on your machine; no audio is uploaded. Source on GitHub.',
+    about: 'Music Off - built here from scratch. It runs the FastEnhancer separation model (MIT, Copyright 2025 AHN Sung Hwan) through onnxruntime-web (MIT) on WebAssembly. Everything runs on your machine; no audio is uploaded. Source on GitHub.',
     errPage: 'Works on web pages only (http / https).',
     errStream: 'Could not start capturing this tab.',
     errStreamBusy: 'This tab already has a capture running. Wait a second and try again.',
@@ -71,7 +69,7 @@ const I18N = {
 
 let lang = 'ar';
 let enabled = false;
-let settings = { strength: 100, protect: false, gate: true };
+let settings = { strength: 50, protect: false, gate: true };
 let page = null;
 let busy = false;
 let vizTimer = null;
@@ -86,10 +84,9 @@ function applyLang() {
   $('subtitle').textContent = t('subtitle');
   $('strengthLabel').textContent = t('strength');
   $('strengthHint').textContent = t('strengthHint');
-  $('gateLabel').textContent = t('gate');
-  $('gateHint').textContent = t('gateHint');
-  $('protectLabel').textContent = t('protect');
-  $('protectHint').textContent = t('protectHint');
+  $('segLight').textContent = t('segLight');
+  $('segBalanced').textContent = t('segBalanced');
+  $('segStrong').textContent = t('segStrong');
   $('settingsTitle').textContent = t('settings');
   $('langLabel').textContent = t('lang');
   $('aboutText').textContent = t('about');
@@ -109,13 +106,11 @@ function setStatus(text, cls) {
 }
 
 function render() {
-  $('strength').value = String(settings.strength);
-  $('strength').style.setProperty('--fill', settings.strength + '%');
-  $('strengthValue').textContent = settings.strength + '%';
-  $('protectToggle').classList.toggle('on', !!settings.protect);
-  $('protectToggle').setAttribute('aria-checked', settings.protect ? 'true' : 'false');
-  $('gateToggle').classList.toggle('on', !!settings.gate);
-  $('gateToggle').setAttribute('aria-checked', settings.gate ? 'true' : 'false');
+  const v = settings.strength >= 80 ? 100 : settings.strength >= 35 ? 50 : 20;
+  for (const btn of $('strengthSeg').querySelectorAll('button')) {
+    btn.classList.toggle('active', Number(btn.dataset.v) === v);
+  }
+  $('strengthValue').textContent = v === 100 ? t('segStrong') : v === 50 ? t('segBalanced') : t('segLight');
 
   const power = $('powerBtn');
   power.disabled = busy;
@@ -326,27 +321,14 @@ chrome.runtime.onMessage.addListener((msg) => {
 $('powerBtn').addEventListener('click', toggle);
 $('fallbackBtn').addEventListener('click', captureTab);
 
-$('strength').addEventListener('input', (e) => {
-  const v = Number(e.target.value);
+$('strengthSeg').addEventListener('click', (e) => {
+  const btn = e.target.closest('button[data-v]');
+  if (!btn) return;
+  const v = Number(btn.dataset.v);
   settings.strength = v;
-  $('strengthValue').textContent = v + '%';
-  e.target.style.setProperty('--fill', v + '%');
+  render();
   chrome.storage.local.set({ mo_strength: v });
   chrome.runtime.sendMessage({ type: 'MO_SET_STRENGTH', value: v }).catch(() => {});
-});
-
-$('gateToggle').addEventListener('click', () => {
-  settings.gate = !settings.gate;
-  render();
-  chrome.storage.local.set({ mo_gate: settings.gate });
-  chrome.runtime.sendMessage({ type: 'MO_SET_GATE', value: settings.gate }).catch(() => {});
-});
-
-$('protectToggle').addEventListener('click', () => {
-  settings.protect = !settings.protect;
-  render();
-  chrome.storage.local.set({ mo_protect: settings.protect });
-  chrome.runtime.sendMessage({ type: 'MO_SET_PROTECT', value: settings.protect }).catch(() => {});
 });
 
 $('settingsBtn').addEventListener('click', () => { $('sheet').hidden = false; });
@@ -364,10 +346,34 @@ setInterval(() => { if (!busy) refresh(); }, 1200);
 
 const BUILD = '2026-12-03 in-page';
 
+/**
+ * The popup has to be able to say what went wrong. A throwing extension API used to leave a dead
+ * window with nothing in it, which is indistinguishable from the popup not opening at all.
+ */
+function showFatal(what) {
+  try {
+    const el = document.getElementById('status') || document.body;
+    if (el) el.textContent = 'خطأ: ' + String(what || 'unknown').slice(0, 160);
+    const box = document.getElementById('error');
+    if (box) { box.textContent = 'popup: ' + String(what || 'unknown').slice(0, 300); box.hidden = false; }
+  } catch (_) {}
+}
+window.addEventListener('error', (e) => showFatal((e && e.message) || 'script error'));
+window.addEventListener('unhandledrejection', (e) => showFatal((e && e.reason && e.reason.message) || e.reason || 'promise rejection'));
+
 (async function boot() {
-  const stored = await chrome.storage.local.get(['mo_lang']).catch(() => ({}));
-  lang = stored && stored.mo_lang === 'en' ? 'en' : 'ar';
-  applyLang();
-  await refresh();
-  drawViz(null);
+  try {
+    const stored = await chrome.storage.local.get(['mo_lang']).catch(() => ({}));
+    lang = stored && stored.mo_lang === 'en' ? 'en' : 'ar';
+    applyLang();
+    await refresh();
+    drawViz(null);
+  } catch (err) {
+    showFatal((err && err.message) || err);
+    // Still try to show a usable switch: the rest of the popup depends on nothing else.
+    try {
+      $('powerBtn').textContent = enabled ? t('stop') : t('start');
+      $('status').textContent = t('ready');
+    } catch (_) {}
+  }
 })();

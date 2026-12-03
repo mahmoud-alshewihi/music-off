@@ -1,26 +1,27 @@
 /**
- * rnnoise-worker.js - the model worker.
+ * engine-worker.js - the separator for the tab-capture fallback.
  *
- * Loads RNNoise (Xiph.Org, BSD-3-Clause; WebAssembly build by @shiguredo/rnnoise-wasm, Apache-2.0)
- * and runs every frame through chain.js. Audio arrives and leaves through two ring buffers in
- * shared memory, so the audio thread never waits on this thread to finish a postMessage round trip.
+ * Runs FastEnhancer (MIT, Copyright (c) 2025 AHN Sung Hwan) through onnxruntime-web on WebAssembly.
+ * Audio arrives and leaves through two ring buffers in shared memory, so the audio thread never
+ * waits on a postMessage round trip.
  *
  * Any failure in here is reported to the offscreen document, which stops the session and gives the
  * tab its own audio back. A dead worker must never leave the user with silence.
  */
 
-import { Rnnoise } from './vendor/rnnoise.js';
-import { FrameChain, CHANNELS } from './chain.js';
-import { FRAME } from './dsp.js';
+import { loadShared, FRAME, CHANNELS } from './engine.js';
 
 const FRAME_SAMPLES = FRAME * CHANNELS;
 const RING_HEADER = 8;
 
-let chain = null;
-let model = null;
+let engine = null;
 let ringIn = null;
 let ringOut = null;
 let running = false;
+// How much of the model's output goes to the speakers; the rest is the untouched input. 1 = the
+// model alone, which removes the most music and also removes sung vocals, because the model treats
+// anything that is not speech as noise. 0.5 keeps the voice and halves the music.
+let mix = 1;
 
 const frameIn = new Float32Array(FRAME_SAMPLES);
 const frameOut = new Float32Array(FRAME_SAMPLES);
@@ -60,10 +61,15 @@ function writeRing(ring, source, count) {
   Atomics.store(ring.write, 0, (w + count) % ring.capacity);
 }
 
-function pump() {
+async function pump() {
   while (running && filled(ringIn) >= FRAME_SAMPLES) {
     readRing(ringIn, frameIn, FRAME_SAMPLES);
-    chain.process(frameIn, frameOut);
+    await engine.process(frameIn, frameOut);
+    // frameIn still holds the dry frame this output belongs to, so the blend is sample-aligned.
+    if (mix < 0.999) {
+      const dry = 1 - mix;
+      for (let i = 0; i < FRAME_SAMPLES; i++) frameOut[i] = mix * frameOut[i] + dry * frameIn[i];
+    }
     if (room(ringOut) >= FRAME_SAMPLES) writeRing(ringOut, frameOut, FRAME_SAMPLES);
   }
 }
@@ -81,7 +87,7 @@ function idle(ms) {
 async function run() {
   running = true;
   while (running) {
-    pump();
+    await pump();
     if (!running) break;
     const wait = idle(25);
     if (wait) await wait;
@@ -97,11 +103,11 @@ self.onmessage = async (event) => {
 
   if (msg.type === 'init') {
     try {
-      if (!model) model = await Rnnoise.load();
-      const states = [model.createDenoiseState(), model.createDenoiseState()];
-      chain = new FrameChain(states, { strength: msg.strength, protect: msg.protect, gate: msg.gate !== false });
+      const shared = await loadShared();
+      engine = shared.fork();
       ringIn = makeRing(msg.inSab);
       ringOut = makeRing(msg.outSab);
+      if (typeof msg.strength === 'number') mix = Math.max(0, Math.min(1, msg.strength / 100));
       self.postMessage({ type: 'WORKER_READY' });
       run().catch(fail);
     } catch (err) {
@@ -110,9 +116,12 @@ self.onmessage = async (event) => {
     return;
   }
 
-  if (msg.type === 'strength' && chain) chain.setStrength(msg.value);
-  if (msg.type === 'protect' && chain) chain.setProtect(msg.value);
-  if (msg.type === 'gate' && chain) chain.setGate(msg.value);
+  if (msg.type === 'strength') {
+    if (typeof msg.value === 'number') mix = Math.max(0, Math.min(1, msg.value / 100));
+    return;
+  }
+  // Protect and gate were stages of the old engine and have no meaning for this model.
+  if (msg.type === 'protect' || msg.type === 'gate') return;
   if (msg.type === 'stop') {
     running = false;
     if (ringIn) Atomics.notify(ringIn.notify, 0);

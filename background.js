@@ -15,7 +15,7 @@
 
 'use strict';
 
-const DEFAULTS = { strength: 100, protect: false };
+const DEFAULTS = { strength: 50, protect: false };   // 50 = Balanced: half model, half original
 const WATCHDOG_MS = 12000;
 
 let settings = Object.assign({}, DEFAULTS);
@@ -78,6 +78,20 @@ async function ensureOffscreen() {
     offscreenCreating = false;
   }
   return hasOffscreen();
+}
+
+/**
+ * Open the audio document and load the model as soon as the extension is on, instead of on the
+ * first frame: the model takes about 0.7 s to load, and until it is ready the page keeps its own
+ * (unprocessed) audio.
+ */
+let warmed = false;
+function warmEngine() {
+  if (warmed) return;
+  warmed = true;
+  ensureOffscreen()
+    .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_WARM' }, 4) : null))
+    .catch(() => { warmed = false; });
 }
 
 /** Send a message to the offscreen engine, retrying while the document is still loading. */
@@ -324,16 +338,53 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
  * URL or from a blob. So the page keeps only what has to be in the page (an audio worklet that taps
  * the media and plays the result back) and every frame travels here to the offscreen engine.
  */
-chrome.runtime.onConnect.addListener((port) => {
-  if (!port || port.name !== 'mo-page') return;
-  const tabId = port.sender && port.sender.tab ? port.sender.tab.id : null;
-  let settings = null;
+// The offscreen document's own port to this worker. It exists only to be handed the page's port:
+// once the two are joined, frames go straight between the page and the engine and this worker is
+// out of the audio path.
+let enginePort = null;
 
-  port.onMessage.addListener((msg) => {
+chrome.runtime.onConnect.addListener((port) => {
+  if (!port) return;
+
+  if (port.name === 'mo-engine') {
+    enginePort = port;
+    port.onDisconnect.addListener(() => { if (enginePort === port) enginePort = null; });
+    return;
+  }
+
+  if (port.name !== 'mo-page') return;
+  const tabId = port.sender && port.sender.tab ? port.sender.tab.id : null;
+  // No local copy: a port whose settings message never arrived used to leave this null, and every
+  // frame then reached the engine with no strength at all.
+
+  const handOff = () => {
+    if (!enginePort) return false;
+    try {
+      enginePort.postMessage({ type: 'peer', port: port, tabId: tabId }, [port]);
+      self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 };
+      self.__moPorts.ok++;
+      return true;
+    } catch (err) {
+      self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 };
+      self.__moPorts.fail++;
+      self.__moPorts.lastError = String((err && err.message) || err);
+      return false;
+    }
+  };
+  if (!enginePort) { self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 }; self.__moPorts.noEngine++; }
+
+  // Only one of the two routes may be live for a given port. Hand the port to the engine first and
+  // attach the fallback forwarder only if that fails: attaching both kept the worker in the audio
+  // path even after a successful handoff.
+  const attachForwarder = () => {
+    if (port.__moForwarding) return;
+    port.__moForwarding = true;
+    port.onMessage.addListener((msg) => {
     if (!msg || !msg.type) return;
 
     if (msg.type === 'init' || msg.type === 'settings') {
-      settings = msg.settings || msg;
+      if (msg.settings && typeof msg.settings === 'object') Object.assign(settings, msg.settings);
+      warmEngine();
       ensureOffscreen()
         .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_SETTINGS', tabId: tabId, settings: settings }, 2) : null))
         .catch(() => {});
@@ -342,13 +393,42 @@ chrome.runtime.onConnect.addListener((port) => {
 
     if (msg.type !== 'frame' || tabId == null) return;
     ensureOffscreen()
-      .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_FRAME', tabId: tabId, frame: msg.frame, settings: settings }, 2) : null))
+      .then((ok) => (ok ? toEngine({ type: 'MO_ENGINE_PAGE_FRAME', tabId: tabId, frame: msg.frame, settings: settings, strength: msg.strength }, 6) : null))
       .then((res) => {
         if (res && res.ok) port.postMessage({ type: 'frame', frame: res.frame });
         else port.postMessage({ type: 'error', error: (res && res.error) || 'the engine did not answer' });
       })
       .catch(() => {});
   });
+
+  };
+
+  // Try the direct route, but only trust it once the engine confirms it received the port. If the
+  // confirmation does not come, fall back to forwarding so audio keeps flowing.
+  let settled = false;
+  const confirmHandoff = (msg) => {
+    if (settled || !msg || msg.type !== 'peer-ready') return;
+    if (msg.tabId !== tabId) return;
+    settled = true;
+    self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 };
+    self.__moPorts.peerConfirmed = (self.__moPorts.peerConfirmed || 0) + 1;
+  };
+  const fallbackTimer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    self.__moPorts = self.__moPorts || { ok: 0, fail: 0, noEngine: 0 };
+    self.__moPorts.fellBack = (self.__moPorts.fellBack || 0) + 1;
+    attachForwarder();
+  }, 400);
+  if (enginePort) enginePort.onMessage.addListener(confirmHandoff);
+  ensureOffscreen()
+    .then((ok) => {
+      if (!(ok && handOff())) {
+        clearTimeout(fallbackTimer);
+        if (!settled) { settled = true; attachForwarder(); }
+      }
+    })
+    .catch(() => { clearTimeout(fallbackTimer); if (!settled) { settled = true; attachForwarder(); } });
 
   port.onDisconnect.addListener(() => {
     if (tabId != null) toEngine({ type: 'MO_ENGINE_PAGE_STOP', tabId: tabId }, 2);
@@ -376,6 +456,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.mo_enabled) return;
   if (changes.mo_enabled.newValue) {
     // In-page is the only default path: nothing may be capturing a tab while it is on.
+    warmEngine();   // load the model now, not on the first frame of the next video
     releaseAllCaptures().then(injectEverywhere);
   } else {
     releaseAllCaptures();
@@ -384,13 +465,13 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 chrome.runtime.onStartup.addListener(() => {
   chrome.storage.local.get(['mo_enabled'], (s) => {
-    if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere);
+    if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere).then(warmEngine);
   });
 });
 
 // A reloaded extension can inherit a tab capture from the previous session; drop it on wake.
 chrome.storage.local.get(['mo_enabled'], (s) => {
-  if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere);
+  if (s && s.mo_enabled) releaseAllCaptures().then(injectEverywhere).then(warmEngine);
 });
 
 // ── Keyboard shortcut: turn the extension on or off everywhere ─────────────
@@ -405,7 +486,13 @@ chrome.commands.onCommand.addListener(async (command) => {
 });
 
 chrome.runtime.onInstalled.addListener(() => {
-  chrome.storage.local.get(['mo_strength'], (r) => {
-    if (r.mo_strength === undefined) persist();
+  // Write a default only for a key that has never been set. persist() writes both keys from the
+  // in-memory copy, which can still be the default before storage has been read, and that would
+  // quietly reset a strength the user had already chosen.
+  chrome.storage.local.get(['mo_strength', 'mo_protect'], (r) => {
+    const patch = {};
+    if (r.mo_strength === undefined) patch.mo_strength = DEFAULTS.strength;
+    if (r.mo_protect === undefined) patch.mo_protect = DEFAULTS.protect;
+    if (Object.keys(patch).length) chrome.storage.local.set(patch);
   });
 });

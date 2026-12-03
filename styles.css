@@ -219,3 +219,9 @@ input[type="range"]::-webkit-slider-thumb {
   border-color: rgba(255, 255, 255, 0.25);
   color: #e8e3ff;
 }
+
+/* Three-stop strength control: Light / Balanced / Strong. */
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: rgba(255,255,255,0.06); border-radius: 10px; padding: 3px; }
+.seg button { appearance: none; border: 0; background: transparent; color: var(--muted, #9aa0a6); font: inherit; font-size: 12px; padding: 7px 4px; border-radius: 8px; cursor: pointer; transition: background 120ms, color 120ms; }
+.seg button:hover { color: var(--fg, #e8eaed); }
+.seg button.active { background: var(--accent, #8ab4f8); color: #0b0f14; font-weight: 600; }

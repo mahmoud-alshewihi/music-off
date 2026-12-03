@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Music Off",
   "version": "1.0.0",
-  "description": "Removes background music from web videos and keeps the speech, automatically on every tab you open, with no screen sharing indicator.",
+  "description": "Removes background music from web videos and keeps the speech, on every tab you open, with no screen sharing indicator.",
   "minimum_chrome_version": "116",
   "permissions": [
     "tabCapture",
@@ -62,11 +62,7 @@
   "web_accessible_resources": [
     {
       "resources": [
-        "page-bridge.js",
-        "page-worker.js",
-        "chain.js",
-        "dsp.js",
-        "vendor/rnnoise.js"
+        "page-bridge.js"
       ],
       "matches": [
         "http://*/*",
