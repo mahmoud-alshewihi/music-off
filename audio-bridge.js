@@ -27,6 +27,7 @@ class Bridge extends AudioWorkletProcessor {
     this.playBuffer = new Float32Array(this.frame * this.channels);
     this.playFill = 0;
     this.playRead = 0;
+    this.playing = false;
     this.port.postMessage({ type: 'BRIDGE_READY' });
   }
 
@@ -93,6 +94,12 @@ class Bridge extends AudioWorkletProcessor {
         }
       }
       if (this.playRead >= this.playFill) break;
+      if (!this.playing) {
+        // The first real sample has left the model. Until this point the extension has nothing to
+        // play, so the tab keeps its own audio and the user never sits in silence.
+        this.playing = true;
+        this.port.postMessage({ type: 'BRIDGE_PLAYING' });
+      }
       const l = this.playBuffer[this.playRead];
       const r = this.playBuffer[this.playRead + 1] || l;
       this.playRead += this.channels;

@@ -4,6 +4,9 @@
  * Loads RNNoise (Xiph.Org, BSD-3-Clause; WebAssembly build by @shiguredo/rnnoise-wasm, Apache-2.0)
  * and runs every frame through chain.js. Audio arrives and leaves through two ring buffers in
  * shared memory, so the audio thread never waits on this thread to finish a postMessage round trip.
+ *
+ * Any failure in here is reported to the offscreen document, which stops the session and gives the
+ * tab its own audio back. A dead worker must never leave the user with silence.
  */
 
 import { Rnnoise } from './vendor/rnnoise.js';
@@ -11,7 +14,7 @@ import { FrameChain, CHANNELS } from './chain.js';
 import { FRAME } from './dsp.js';
 
 const FRAME_SAMPLES = FRAME * CHANNELS;
-const RING_BYTES = 8;
+const RING_HEADER = 8;
 
 let chain = null;
 let model = null;
@@ -23,13 +26,15 @@ const frameIn = new Float32Array(FRAME_SAMPLES);
 const frameOut = new Float32Array(FRAME_SAMPLES);
 
 function makeRing(sab) {
-  const capacity = (sab.byteLength - RING_BYTES) / 4;
+  const capacity = (sab.byteLength - RING_HEADER) / 4;
   return {
     capacity: capacity,
     write: new Uint32Array(sab, 0, 1),
     read: new Uint32Array(sab, 4, 1),
+    // Atomics.wait/waitAsync only accept an Int32Array or BigInt64Array, so the wait handle is its
+    // own view over the same four bytes as `write`.
     notify: new Int32Array(sab, 0, 1),
-    data: new Float32Array(sab, RING_BYTES, capacity)
+    data: new Float32Array(sab, RING_HEADER, capacity)
   };
 }
 
@@ -63,15 +68,28 @@ function pump() {
   }
 }
 
+/** Wait for the audio thread to say there is more to do. */
+function idle(ms) {
+  const seen = Atomics.load(ringIn.notify, 0);
+  if (typeof Atomics.waitAsync === 'function') {
+    const waited = Atomics.waitAsync(ringIn.notify, 0, seen, ms);
+    return waited.async ? waited.value : null;
+  }
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function run() {
   running = true;
   while (running) {
     pump();
     if (!running) break;
-    const seen = Atomics.load(ringIn.write, 0);
-    const waited = Atomics.waitAsync(ringIn.write, 0, seen, 25);
-    if (waited.async) await waited.value;
+    const wait = idle(25);
+    if (wait) await wait;
   }
+}
+
+function fail(err) {
+  self.postMessage({ type: 'WORKER_ERROR', error: String((err && err.message) || err) });
 }
 
 self.onmessage = async (event) => {
@@ -85,9 +103,9 @@ self.onmessage = async (event) => {
       ringIn = makeRing(msg.inSab);
       ringOut = makeRing(msg.outSab);
       self.postMessage({ type: 'WORKER_READY' });
-      run().catch((err) => self.postMessage({ type: 'WORKER_ERROR', error: String(err) }));
+      run().catch(fail);
     } catch (err) {
-      self.postMessage({ type: 'WORKER_ERROR', error: String((err && err.message) || err) });
+      fail(err);
     }
     return;
   }

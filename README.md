@@ -112,11 +112,27 @@ runs in a worker on your machine. Audio never leaves the browser.
 - If the worker falls behind by more than the 240 ms ring buffer, audio pauses for a moment instead
   of crackling.
 
+## Troubleshooting
+
+**No sound at all.** Press **Stop**. That restores the tab's own audio immediately; the extension
+never keeps a tab muted on its own. Then send the error text the popup shows. Version 1.0.1 fixed
+exactly this: the worker's wait call used the wrong typed array, the worker died the moment it
+started, and because the tab had already been muted the result was silence with no error. Now the
+tab is only muted after the model has actually produced sound, a dead worker reports itself, and a
+12 second watchdog turns a stuck start into a visible error instead of silence.
+
+**Sound stutters or drops out.** The ring between the audio thread and the model holds 240 ms. A
+machine busy enough to miss that will pause rather than crackle.
+
 ## Development
 
 ```
 npm test          # benchmark the real chain over the two test recordings
+npm run test:ring # drive the real worker with shared-memory rings, the path that must produce sound
 ```
+
+`test:ring` loads `rnnoise-worker.js` itself with a small `self` shim, pushes frames into the same
+shared ring the worklet writes, and checks that processed audio comes back out.
 
 The benchmark needs two mono 48 kHz float32 files; pass their paths as arguments if they are not in
 the default location.

@@ -14,8 +14,9 @@
 const DEFAULTS = { strength: 90, protect: true };
 
 let settings = Object.assign({}, DEFAULTS);
-let session = null;           // { tabId, title, mutedByUs } - the pinned tab, null when off
+let session = null;           // { tabId, title, mutedByUs, wasMuted, playing } - the pinned tab, null when off
 let offscreenCreating = false;
+let watchdog = null;
 
 chrome.storage.local.get(['mo_strength', 'mo_protect'], (stored) => {
   if (typeof stored.mo_strength === 'number') settings.strength = stored.mo_strength;
@@ -93,14 +94,13 @@ async function startSession(tabId, streamId) {
   const ready = await ensureOffscreen();
   if (!ready) throw new Error('could not open the audio document');
 
-  session = { tabId: tabId, title: '', mutedByUs: false };
+  // The tab is NOT muted here. It keeps its own audio until the engine has actually produced
+  // samples, so a failure anywhere in the chain leaves the page audible instead of silent.
+  session = { tabId: tabId, title: '', mutedByUs: false, wasMuted: false, playing: false };
   try {
     const tab = await chrome.tabs.get(tabId);
     session.title = tab.title || '';
-    if (!tab.mutedInfo || !tab.mutedInfo.muted) {
-      await chrome.tabs.update(tabId, { muted: true }).catch(() => {});
-      session.mutedByUs = true;
-    }
+    session.wasMuted = !!(tab.mutedInfo && tab.mutedInfo.muted);
   } catch (_) {}
 
   const res = await toEngine({
@@ -117,10 +117,26 @@ async function startSession(tabId, streamId) {
   }
 
   injectHelper(tabId);
+  armWatchdog(session);
   return session;
 }
 
+/** If no samples come out of the model, give up loudly instead of sitting in silence. */
+function armWatchdog(target) {
+  clearTimeout(watchdog);
+  watchdog = setTimeout(() => {
+    if (!session || session !== target || session.playing) return;
+    stopSession(true).then(() => {
+      broadcastState();
+      chrome.runtime
+        .sendMessage({ type: 'MO_STATUS', state: 'error', error: 'the audio engine did not start producing sound' })
+        .catch(() => {});
+    });
+  }, 12000);
+}
+
 async function stopSession(silent) {
+  clearTimeout(watchdog);
   const current = session;
   session = null;
   if (current && current.tabId != null && current.mutedByUs) {
@@ -195,6 +211,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
 
     case 'MO_STATUS':
+      if (msg.state === 'active' && session && !session.playing) {
+        session.playing = true;
+        clearTimeout(watchdog);
+        if (!session.wasMuted) {
+          const tabId = session.tabId;
+          chrome.tabs
+            .update(tabId, { muted: true })
+            .then(() => { if (session && session.tabId === tabId) session.mutedByUs = true; })
+            .catch(() => {});
+        }
+      }
       if (session && (msg.state === 'error' || msg.state === 'stopped')) {
         const tabId = session.tabId;
         const restore = session.mutedByUs;
