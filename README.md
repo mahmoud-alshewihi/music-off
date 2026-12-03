@@ -1,0 +1,122 @@
+# Music Off
+
+A Chrome extension that takes the music out of a web video and leaves the speech, and keeps playing
+when you switch tabs.
+
+## بالعربي
+
+إضافة كروم بتشيل الموسيقى من أي فيديو على أي موقع، وبتسيب الكلام. الفيديو بيفضل زي ما هو، الصوت بس
+اللي بيتنضف. الصوت بيتشغّل من الإضافة نفسها، فلو غيّرت التاب أو صغّرت النافذة الصوت بيكمل عادي.
+
+- سلايدر للقوة: 100% = الموديل لوحده، وأقل = بيرجّع جزء من الصوت الأصلي.
+- حماية الصوت الضعيف: بيمنع إن الكلام يختفي لما الموديل يغلط ويعتبره ضوضاء.
+- واجهة عربية (وفي زرار EN).
+- كل الحساب على جهازك. مفيش أي صوت بيتبعت لأي سيرفر.
+
+## What it does
+
+- Works on any `http` / `https` page that plays audio, not a list of supported sites.
+- The captured tab's audio is processed and played back by the extension itself, so the sound
+  survives tab switches, window minimising and full-screen.
+- Two controls that the model alone does not give you:
+  - **Strength** - how much of the model to keep, from 0% (untouched original) to 100% (model only).
+  - **Protect quiet speech** - a floor on the output level, so a word the model mistook for noise
+    cannot disappear.
+
+## Install
+
+1. Download or clone this repository.
+2. Open `chrome://extensions`, turn on **Developer mode**.
+3. **Load unpacked** and pick this folder.
+4. Open a video, click the icon, press **Start on this tab**. `Alt+M` toggles it too.
+
+Chrome 116 or newer.
+
+## How it works
+
+```
+tab audio  ->  audio-bridge (AudioWorklet, 480-sample frames)
+           ->  shared ring buffer
+           ->  rnnoise-worker (RNNoise, 48 kHz, two channels)
+           ->  chain.js (blend + voice floor)
+           ->  shared ring buffer
+           ->  audio-bridge  ->  gain  ->  speakers
+```
+
+- `background.js` pins one tab, opens the offscreen document, and mutes the captured tab so the
+  original does not play on top of the cleaned audio.
+- `offscreen.js` owns the graph: tab stream, worklet, worker, analyser and output gain.
+- `audio-bridge.js` is the audio thread. It cuts the stream into the model's 480-sample frames and
+  plays back whatever comes out. It also drops the first two output frames, because the model
+  answers two frames late; that keeps the audio in sync with the picture.
+- `rnnoise-worker.js` loads the model once and runs the ring loop. `chain.js` is the per-frame path:
+  model, then blend, then the floor. It is separate from the worker so the same code can be
+  benchmarked headless.
+- `dsp.js` is the blend and the floor: mix the model output with the untouched original by the
+  strength setting, then lift the frame back up to at least 22% of the original level whenever the
+  model has pushed it lower, then a soft limiter.
+
+## Measured results
+
+Two real recordings, 20 s each at 48 kHz: speech (LibriVox, public domain) and piano music
+(Musopen, public domain). `npm test` reproduces the table.
+
+Music-only attenuation, higher is better:
+
+| setting | music only |
+| --- | --- |
+| model alone | -14.5 dB |
+| 100% + protect | -10.6 dB |
+| 90% + protect (default) | -9.1 dB |
+
+Speech with music mixed in. "Lost" counts 10 ms frames where the clean speech is audible but the
+output sits more than 15 dB below it, so the word is effectively gone:
+
+| music level | model alone | 90% + protect |
+| --- | --- | --- |
+| -6 dB | SI-SDR 7.5 dB, 29/1128 lost | SI-SDR 8.2 dB, 0/1128 lost |
+| 0 dB | SI-SDR 4.6 dB, 43/1128 lost | SI-SDR 4.6 dB, 0/1128 lost |
+| +6 dB | SI-SDR 2.0 dB, 73/1128 lost | SI-SDR -0.3 dB, 0/1128 lost |
+
+Read that honestly: the protection trades music suppression for speech. Where the music is louder
+than the speech (+6 dB), mixing the original back in costs SI-SDR and leaves more music audible,
+because the floor cannot tell a dropped word from a quiet music passage. It never dropped a speech
+frame in any of these runs, which is the failure that matters most when you are watching something
+to understand it.
+
+RNNoise is a speech enhancer, not a music separator. It removes music because it classifies
+everything that is not speech as noise. That is why it is small and fast, and also why it will
+sometimes take a breath, a laugh or a quiet word with it; that is what the two controls are for.
+
+## Model and licences
+
+- [RNNoise](https://github.com/xiph/rnnoise) by Xiph.Org, Jean-Marc Valin and contributors:
+  BSD-3-Clause. The WebAssembly build in `vendor/rnnoise.js` is
+  [@shiguredo/rnnoise-wasm](https://github.com/shiguredo/rnnoise-wasm) 2025.1.5, Apache-2.0.
+  Full texts in `NOTICE` and `vendor/LICENSE-rnnoise-wasm.txt`.
+- Everything else in this repository is original code, MIT licensed. See `LICENSE`.
+
+## Privacy
+
+The extension has no server and makes no network requests. The model ships inside the package and
+runs in a worker on your machine. Audio never leaves the browser.
+
+## Limits
+
+- Chrome and Chromium-based browsers, version 116 or newer. Firefox does not have `tabCapture` or
+  offscreen documents.
+- One tab at a time. Starting on a second tab stops the first.
+- Capture can fail on DRM-protected playback; those pages cannot be captured.
+- The signal path is tested headless. The capture and playback path needs a real browser, so please
+  open an issue with the page and what you heard if something is off.
+- If the worker falls behind by more than the 240 ms ring buffer, audio pauses for a moment instead
+  of crackling.
+
+## Development
+
+```
+npm test          # benchmark the real chain over the two test recordings
+```
+
+The benchmark needs two mono 48 kHz float32 files; pass their paths as arguments if they are not in
+the default location.

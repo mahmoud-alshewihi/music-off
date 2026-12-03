@@ -1,0 +1,10 @@
+{
+  "name": "music-off",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Chrome extension that removes background music from web video and keeps the speech.",
+  "scripts": {
+    "test": "node test/bench.mjs"
+  }
+}

@@ -1,0 +1,198 @@
+/**
+ * offscreen.js - the audio document.
+ *
+ * Builds the graph for the pinned tab:
+ *
+ *   tab stream -> audio-bridge worklet -> [worker: model + dsp] -> analyser -> gain -> speakers
+ *
+ * The worklet and the worker share two ring buffers in shared memory, so audio crosses between
+ * them without copying through the main thread and without the latency of message passing.
+ */
+
+'use strict';
+
+const FRAME = 480;
+const CHANNELS = 2;
+const RING_FRAMES = 24;                                  // 240 ms of slack
+const RING_BYTES = 8 + RING_FRAMES * FRAME * CHANNELS * 4;
+const VIZ_HOLD_MS = 2500;
+
+let ctx = null;
+let stream = null;
+let source = null;
+let bridge = null;
+let analyser = null;
+let gain = null;
+let worker = null;
+let spectrum = null;
+let vizTimer = null;
+let vizUntil = 0;
+let busy = false;
+
+function report(state, extra) {
+  chrome.runtime
+    .sendMessage(Object.assign({ type: 'MO_STATUS', state: state }, extra || {}))
+    .catch(() => {});
+}
+
+function waitForReady(target, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('the model took too long to load')), timeoutMs);
+    target.addEventListener('message', function onMessage(event) {
+      const msg = event.data || {};
+      if (msg.type === 'WORKER_READY' || msg.type === 'BRIDGE_READY') {
+        clearTimeout(timer);
+        target.removeEventListener('message', onMessage);
+        resolve();
+      } else if (msg.type === 'WORKER_ERROR') {
+        clearTimeout(timer);
+        target.removeEventListener('message', onMessage);
+        reject(new Error(msg.error || 'the model failed to start'));
+      }
+    });
+  });
+}
+
+async function start(msg) {
+  await stop(true);
+  if (typeof SharedArrayBuffer !== 'function') {
+    throw new Error('this browser build does not allow shared memory');
+  }
+
+  stream = await navigator.mediaDevices.getUserMedia({
+    audio: {
+      mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: msg.streamId }
+    },
+    video: false
+  });
+
+  ctx = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+  if (ctx.state === 'suspended') await ctx.resume();
+
+  const inSab = new SharedArrayBuffer(RING_BYTES);
+  const outSab = new SharedArrayBuffer(RING_BYTES);
+
+  worker = new Worker(chrome.runtime.getURL('rnnoise-worker.js'), { type: 'module' });
+  worker.onerror = (event) => {
+    report('error', { error: (event && event.message) || 'the model worker crashed' });
+  };
+  const workerReady = waitForReady(worker, 25000);
+  worker.postMessage({
+    type: 'init',
+    inSab: inSab,
+    outSab: outSab,
+    strength: msg.strength,
+    protect: msg.protect
+  });
+  await workerReady;
+
+  await ctx.audioWorklet.addModule(chrome.runtime.getURL('audio-bridge.js'));
+
+  source = ctx.createMediaStreamSource(stream);
+  bridge = new AudioWorkletNode(ctx, 'audio-bridge', {
+    numberOfInputs: 1,
+    numberOfOutputs: 1,
+    outputChannelCount: [CHANNELS],
+    channelCount: CHANNELS,
+    channelCountMode: 'explicit',
+    processorOptions: {
+      frame: FRAME,
+      channels: CHANNELS,
+      inSab: inSab,
+      outSab: outSab,
+      discard: 2 * FRAME * CHANNELS   // the model answers two frames late; drop them at the start
+    }
+  });
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  analyser.smoothingTimeConstant = 0.6;
+  gain = ctx.createGain();
+  gain.gain.setValueAtTime(0, ctx.currentTime);
+  gain.gain.linearRampToValueAtTime(1, ctx.currentTime + 0.15);
+
+  source.connect(bridge);
+  bridge.connect(analyser);
+  analyser.connect(gain);
+  gain.connect(ctx.destination);
+
+  spectrum = new Uint8Array(analyser.frequencyBinCount);
+  vizTimer = setInterval(() => {
+    if (Date.now() > vizUntil || !analyser) return;
+    analyser.getByteFrequencyData(spectrum);
+    chrome.runtime.sendMessage({ type: 'MO_SPECTRUM', data: Array.from(spectrum) }).catch(() => {});
+  }, 250);
+
+  report('active');
+}
+
+async function stop(immediate) {
+  const had = !!(ctx || worker || stream);
+  vizTimer && clearInterval(vizTimer);
+  vizTimer = null;
+  vizUntil = 0;
+
+  if (had && !immediate && gain && ctx && ctx.state === 'running') {
+    try {
+      gain.gain.cancelScheduledValues(ctx.currentTime);
+      gain.gain.setValueAtTime(gain.gain.value, ctx.currentTime);
+      gain.gain.linearRampToValueAtTime(0, ctx.currentTime + 0.08);
+      await new Promise((r) => setTimeout(r, 90));
+    } catch (_) {}
+  }
+
+  try { source && source.disconnect(); } catch (_) {}
+  try { bridge && bridge.disconnect(); } catch (_) {}
+  try { analyser && analyser.disconnect(); } catch (_) {}
+  try { gain && gain.disconnect(); } catch (_) {}
+  try { worker && worker.postMessage({ type: 'stop' }); } catch (_) {}
+  try { worker && worker.terminate(); } catch (_) {}
+  if (stream) stream.getTracks().forEach((track) => { try { track.stop(); } catch (_) {} });
+  if (ctx) { try { await ctx.close(); } catch (_) {} }
+
+  ctx = null; stream = null; source = null; bridge = null;
+  analyser = null; gain = null; worker = null; spectrum = null;
+}
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || !msg.type) return false;
+
+  switch (msg.type) {
+    case 'MO_ENGINE_START':
+      if (busy) { sendResponse({ ok: false, error: 'already starting' }); return false; }
+      busy = true;
+      start(msg)
+        .then(() => { busy = false; sendResponse({ ok: true }); })
+        .catch((err) => {
+          busy = false;
+          const text = (err && err.message) || String(err);
+          stop(true).catch(() => {});
+          report('error', { error: text });
+          sendResponse({ ok: false, error: text });
+        });
+      return true;
+
+    case 'MO_ENGINE_STOP':
+      stop(false).then(() => sendResponse({ ok: true }));
+      return true;
+
+    case 'MO_ENGINE_STRENGTH':
+      if (worker) worker.postMessage({ type: 'strength', value: msg.value });
+      sendResponse({ ok: true });
+      return false;
+
+    case 'MO_ENGINE_PROTECT':
+      if (worker) worker.postMessage({ type: 'protect', value: msg.value });
+      sendResponse({ ok: true });
+      return false;
+
+    case 'MO_VIZ_WANTED':
+      vizUntil = Date.now() + VIZ_HOLD_MS;
+      return false;
+
+    default:
+      return false;
+  }
+});
+
+// The service worker going away takes the session with it; leave nothing running.
+self.addEventListener('unload', () => { stop(true).catch(() => {}); });
