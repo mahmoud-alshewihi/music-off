@@ -1,13 +1,14 @@
 # Music Off
 
-A Chrome extension that takes the music out of a web video and leaves the speech, and keeps playing
-when you switch tabs.
+A Chrome extension that takes the music out of a web video and leaves the speech, on every tab you
+include, and keeps playing when you switch tabs.
 
 ## بالعربي
 
 إضافة كروم بتشيل الموسيقى من أي فيديو على أي موقع، وبتسيب الكلام. الفيديو بيفضل زي ما هو، الصوت بس
 اللي بيتنضف. الصوت بيتشغّل من الإضافة نفسها، فلو غيّرت التاب أو صغّرت النافذة الصوت بيكمل عادي.
 
+- بيشتغل على أكتر من تاب في نفس الوقت: كل تاب تفتح النافذة منها وهو شغال بيدخل معاه.
 - سلايدر للقوة: 100% = الموديل لوحده، وأقل = بيرجّع جزء من الصوت الأصلي.
 - حماية الصوت الضعيف: بيمنع إن الكلام يختفي لما الموديل يغلط ويعتبره ضوضاء.
 - واجهة عربية (وفي زرار EN).
@@ -16,7 +17,10 @@ when you switch tabs.
 ## What it does
 
 - Works on any `http` / `https` page that plays audio, not a list of supported sites.
-- The captured tab's audio is processed and played back by the extension itself, so the sound
+- More than one tab at a time. Turn it on once, then every tab you open the popup from joins while
+  it stays on. Chrome only lets an extension capture a tab it has been invoked on, so a tab you
+  never open the popup on keeps its own audio - there is no way around that from an extension.
+- Each included tab's audio is processed and played back by the extension itself, so the sound
   survives tab switches, window minimising and full-screen.
 - Two controls that the model alone does not give you:
   - **Strength** - how much of the model to keep, from 0% (untouched original) to 100% (model only).
@@ -43,9 +47,10 @@ tab audio  ->  audio-bridge (AudioWorklet, 480-sample frames)
            ->  audio-bridge  ->  gain  ->  speakers
 ```
 
-- `background.js` pins one tab, opens the offscreen document, and mutes the captured tab so the
-  original does not play on top of the cleaned audio.
-- `offscreen.js` owns the graph: tab stream, worklet, worker, analyser and output gain.
+- `background.js` keeps the list of included tabs, opens the offscreen document, and mutes a tab
+  once its model is producing sound so the original does not play on top of the cleaned audio.
+- `offscreen.js` owns one shared AudioContext and one graph per tab: stream, worklet, worker,
+  analyser and output gain.
 - `audio-bridge.js` is the audio thread. It cuts the stream into the model's 480-sample frames and
   plays back whatever comes out. It also drops the first two output frames, because the model
   answers two frames late; that keeps the audio in sync with the picture.
@@ -105,7 +110,10 @@ runs in a worker on your machine. Audio never leaves the browser.
 
 - Chrome and Chromium-based browsers, version 116 or newer. Firefox does not have `tabCapture` or
   offscreen documents.
-- One tab at a time. Starting on a second tab stops the first.
+- Chrome only allows capturing a tab the extension has been invoked on (the icon click or the
+  shortcut grants that one tab, until it navigates). So "every tab with audio" is not something an
+  extension can do by itself: while it is on, each tab you open the popup on joins automatically,
+  and tabs you never touch keep their music. The popup shows how many tabs are included.
 - Capture can fail on DRM-protected playback; those pages cannot be captured.
 - The signal path is tested headless. The capture and playback path needs a real browser, so please
   open an issue with the page and what you heard if something is off.
@@ -123,6 +131,18 @@ tab is only muted after the model has actually produced sound, a dead worker rep
 
 **Sound stutters or drops out.** The ring between the audio thread and the model holds 240 ms. A
 machine busy enough to miss that will pause rather than crackle.
+
+## Version history
+
+**1.1.0** - more than one tab at a time. One shared AudioContext, one graph per included tab, and
+the popup adds whatever tab it is opened from while the extension is on.
+
+**1.0.1** - fixed total silence. The worker waited with `Atomics.waitAsync` on a `Uint32Array`,
+which throws, so the worker died right after startup while the tab was already muted. The tab is now
+muted only after the model produces sound, worker errors stop the session, and a 12 second watchdog
+turns a stuck start into a visible error.
+
+**1.0.0** - first release.
 
 ## Development
 

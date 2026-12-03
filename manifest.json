@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Music Off",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Removes background music from any web video while keeping the speech, and keeps playing when you switch tabs.",
   "minimum_chrome_version": "116",
   "permissions": ["tabCapture", "activeTab", "tabs", "storage", "offscreen", "scripting"],

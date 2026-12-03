@@ -1,22 +1,27 @@
 /**
  * background.js - Music Off service worker
  *
- * One tab is pinned at a time. Its audio is captured, cleaned in the offscreen document and played
- * back from there, so the sound belongs to the extension and keeps going when you switch tabs,
- * minimise the window, or work somewhere else.
+ * The extension is either on or off. While it is on, every tab it has been allowed to capture has
+ * its audio cleaned in the offscreen document and played back from there, so the sound belongs to
+ * the extension and keeps going when you switch tabs, minimise the window, or work somewhere else.
  *
- * The worker keeps the settings, opens and closes the offscreen document, mutes the captured tab
- * so the original does not play on top of the cleaned version, and relays state to the popup.
+ * Chrome only lets an extension capture a tab it has been invoked on: clicking the icon (or the
+ * keyboard shortcut) on a tab grants that tab and no other. So while the extension is on, each tab
+ * you open the popup on joins automatically, and tabs you never touched keep their own audio.
+ *
+ * The worker keeps the settings, opens and closes the offscreen document, mutes a tab only once the
+ * model is actually producing sound for it, and relays state to the popup.
  */
 
 'use strict';
 
 const DEFAULTS = { strength: 90, protect: true };
+const WATCHDOG_MS = 12000;
 
 let settings = Object.assign({}, DEFAULTS);
-let session = null;           // { tabId, title, mutedByUs, wasMuted, playing } - the pinned tab, null when off
+let enabled = false;
+const live = new Map();          // tabId -> { title, mutedByUs, wasMuted, playing, watchdog }
 let offscreenCreating = false;
-let watchdog = null;
 
 chrome.storage.local.get(['mo_strength', 'mo_protect'], (stored) => {
   if (typeof stored.mo_strength === 'number') settings.strength = stored.mo_strength;
@@ -27,13 +32,16 @@ function persist() {
   chrome.storage.local.set({ mo_strength: settings.strength, mo_protect: settings.protect });
 }
 
-function stateSnapshot() {
+function snapshot() {
   return {
-    active: !!session,
-    tabId: session ? session.tabId : null,
-    title: session ? session.title : '',
+    enabled: enabled,
+    tabs: Array.from(live.entries()).map(([id, rec]) => ({ id: id, title: rec.title, playing: rec.playing })),
     settings: Object.assign({}, settings)
   };
+}
+
+function broadcastState() {
+  chrome.runtime.sendMessage({ type: 'MO_STATE', state: snapshot() }).catch(() => {});
 }
 
 // ── Offscreen document ──────────────────────────────────────────────────────
@@ -60,7 +68,7 @@ async function ensureOffscreen() {
     await chrome.offscreen.createDocument({
       url: 'offscreen.html',
       reasons: ['USER_MEDIA', 'AUDIO_PLAYBACK'],
-      justification: 'Capture the pinned tab audio, run the noise-suppression model on it, and play the cleaned result back.'
+      justification: 'Capture the audio of the tabs the user turned the extension on for, run the noise-suppression model on it, and play the cleaned result back.'
     });
   } catch (err) {
     if (!(err && /single offscreen/i.test(err.message || ''))) {
@@ -85,75 +93,88 @@ async function toEngine(msg, attempts) {
   return null;
 }
 
-// ── Session ────────────────────────────────────────────────────────────────
+// ── Tabs ───────────────────────────────────────────────────────────────────
 
-async function startSession(tabId, streamId) {
+async function captureTab(tabId, streamId) {
   if (tabId == null || !streamId) throw new Error('missing tab or stream');
-  await stopSession(true);
+  if (live.has(tabId)) return;
 
   const ready = await ensureOffscreen();
   if (!ready) throw new Error('could not open the audio document');
 
-  // The tab is NOT muted here. It keeps its own audio until the engine has actually produced
-  // samples, so a failure anywhere in the chain leaves the page audible instead of silent.
-  session = { tabId: tabId, title: '', mutedByUs: false, wasMuted: false, playing: false };
+  const rec = { title: '', mutedByUs: false, wasMuted: false, playing: false, watchdog: null };
+  live.set(tabId, rec);
   try {
     const tab = await chrome.tabs.get(tabId);
-    session.title = tab.title || '';
-    session.wasMuted = !!(tab.mutedInfo && tab.mutedInfo.muted);
+    rec.title = tab.title || '';
+    rec.wasMuted = !!(tab.mutedInfo && tab.mutedInfo.muted);
   } catch (_) {}
 
+  // The tab is NOT muted here. It keeps its own audio until the engine has actually produced
+  // samples for it, so a failure anywhere in the chain leaves the page audible, not silent.
   const res = await toEngine({
     type: 'MO_ENGINE_START',
-    streamId: streamId,
     tabId: tabId,
+    streamId: streamId,
     strength: settings.strength,
     protect: settings.protect
   });
 
   if (!res || !res.ok) {
-    await stopSession(true);
+    live.delete(tabId);
     throw new Error((res && res.error) || 'the audio engine did not start');
   }
 
   injectHelper(tabId);
-  armWatchdog(session);
-  return session;
+  armWatchdog(tabId, rec);
 }
 
-/** If no samples come out of the model, give up loudly instead of sitting in silence. */
-function armWatchdog(target) {
-  clearTimeout(watchdog);
-  watchdog = setTimeout(() => {
-    if (!session || session !== target || session.playing) return;
-    stopSession(true).then(() => {
-      broadcastState();
-      chrome.runtime
-        .sendMessage({ type: 'MO_STATUS', state: 'error', error: 'the audio engine did not start producing sound' })
-        .catch(() => {});
-    });
-  }, 12000);
-}
-
-async function stopSession(silent) {
-  clearTimeout(watchdog);
-  const current = session;
-  session = null;
-  if (current && current.tabId != null && current.mutedByUs) {
-    chrome.tabs.update(current.tabId, { muted: false }).catch(() => {});
+async function stopTab(tabId, silent) {
+  const rec = live.get(tabId);
+  live.delete(tabId);
+  if (rec) {
+    clearTimeout(rec.watchdog);
+    if (rec.mutedByUs) chrome.tabs.update(tabId, { muted: false }).catch(() => {});
   }
-  await toEngine({ type: 'MO_ENGINE_STOP' }, 4);
+  await toEngine({ type: 'MO_ENGINE_STOP_TAB', tabId: tabId }, 4);
   if (!silent) broadcastState();
 }
 
-function broadcastState() {
-  chrome.runtime.sendMessage({ type: 'MO_STATE', state: stateSnapshot() }).catch(() => {});
+async function stopEverything(silent) {
+  enabled = false;
+  const ids = Array.from(live.keys());
+  for (const id of ids) {
+    const rec = live.get(id);
+    if (rec) {
+      clearTimeout(rec.watchdog);
+      if (rec.mutedByUs) chrome.tabs.update(id, { muted: false }).catch(() => {});
+    }
+    live.delete(id);
+  }
+  await toEngine({ type: 'MO_ENGINE_STOP_ALL' }, 4);
+  if (!silent) broadcastState();
+}
+
+function armWatchdog(tabId, rec) {
+  clearTimeout(rec.watchdog);
+  rec.watchdog = setTimeout(() => {
+    if (live.get(tabId) !== rec || rec.playing) return;
+    stopTab(tabId, true).then(() => {
+      broadcastState();
+      chrome.runtime
+        .sendMessage({
+          type: 'MO_STATUS',
+          state: 'error',
+          tabId: tabId,
+          error: 'the audio engine did not start producing sound'
+        })
+        .catch(() => {});
+    });
+  }, WATCHDOG_MS);
 }
 
 function injectHelper(tabId) {
-  chrome.scripting
-    .executeScript({ target: { tabId: tabId }, files: ['content.js'] })
-    .catch(() => {});
+  chrome.scripting.executeScript({ target: { tabId: tabId }, files: ['content.js'] }).catch(() => {});
 }
 
 // ── Messages ───────────────────────────────────────────────────────────────
@@ -164,7 +185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // content.js: a page entering fullscreen while captured gets windowed fullscreen only, so the
   // window is put into real fullscreen instead and restored on exit.
   if (msg.type === 'MO_FULLSCREEN_ON' || msg.type === 'MO_FULLSCREEN_OFF') {
-    if (!sender.tab || !session || sender.tab.id !== session.tabId) return false;
+    if (!sender.tab || !live.has(sender.tab.id)) return false;
     const winId = sender.tab.windowId;
     const key = 'moWindowState_' + winId;
     if (msg.type === 'MO_FULLSCREEN_ON') {
@@ -183,17 +204,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   switch (msg.type) {
     case 'MO_GET_STATE':
-      sendResponse(stateSnapshot());
+      sendResponse(snapshot());
       return false;
 
     case 'MO_START':
-      startSession(msg.tabId, msg.streamId)
-        .then(() => sendResponse({ ok: true, state: stateSnapshot() }))
+      enabled = true;
+      captureTab(msg.tabId, msg.streamId)
+        .then(() => sendResponse({ ok: true, state: snapshot() }))
+        .catch((err) => {
+          enabled = live.size > 0;
+          broadcastState();
+          sendResponse({ ok: false, error: (err && err.message) || String(err) });
+        });
+      return true;
+
+    case 'MO_ADD_TAB':
+      if (!enabled) { sendResponse({ ok: false, error: 'off' }); return false; }
+      captureTab(msg.tabId, msg.streamId)
+        .then(() => sendResponse({ ok: true, state: snapshot() }))
         .catch((err) => sendResponse({ ok: false, error: (err && err.message) || String(err) }));
       return true;
 
+    case 'MO_REMOVE_TAB':
+      stopTab(msg.tabId, false).then(() => sendResponse({ ok: true, state: snapshot() }));
+      return true;
+
     case 'MO_STOP':
-      stopSession(false).then(() => sendResponse({ ok: true, state: stateSnapshot() }));
+      stopEverything(false).then(() => sendResponse({ ok: true, state: snapshot() }));
       return true;
 
     case 'MO_SET_STRENGTH':
@@ -211,22 +248,30 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return false;
 
     case 'MO_STATUS':
-      if (msg.state === 'active' && session && !session.playing) {
-        session.playing = true;
-        clearTimeout(watchdog);
-        if (!session.wasMuted) {
-          const tabId = session.tabId;
-          chrome.tabs
-            .update(tabId, { muted: true })
-            .then(() => { if (session && session.tabId === tabId) session.mutedByUs = true; })
-            .catch(() => {});
+      if (msg.state === 'active' && msg.tabId != null) {
+        const rec = live.get(msg.tabId);
+        if (rec && !rec.playing) {
+          rec.playing = true;
+          clearTimeout(rec.watchdog);
+          if (!rec.wasMuted) {
+            const tabId = msg.tabId;
+            chrome.tabs
+              .update(tabId, { muted: true })
+              .then(() => { const r = live.get(tabId); if (r) r.mutedByUs = true; })
+              .catch(() => {});
+          }
+          broadcastState();
         }
       }
-      if (session && (msg.state === 'error' || msg.state === 'stopped')) {
-        const tabId = session.tabId;
-        const restore = session.mutedByUs;
-        session = null;
-        if (tabId != null && restore) chrome.tabs.update(tabId, { muted: false }).catch(() => {});
+      if ((msg.state === 'error' || msg.state === 'stopped') && msg.tabId != null) {
+        const rec = live.get(msg.tabId);
+        if (rec) {
+          clearTimeout(rec.watchdog);
+          if (rec.mutedByUs) chrome.tabs.update(msg.tabId, { muted: false }).catch(() => {});
+          live.delete(msg.tabId);
+          if (live.size === 0) enabled = false;
+          broadcastState();
+        }
       }
       return false;
 
@@ -238,32 +283,43 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 // ── Tab lifecycle ──────────────────────────────────────────────────────────
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  if (session && session.tabId === tabId) stopSession(false);
+  if (live.has(tabId)) stopTab(tabId, true).then(broadcastState);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
-  if (!session || session.tabId !== tabId) return;
+  if (!live.has(tabId)) return;
   if (info.status === 'complete') injectHelper(tabId);
+  if (info.title) {
+    const rec = live.get(tabId);
+    if (rec) rec.title = info.title;
+  }
 });
 
-// ── Keyboard shortcut ──────────────────────────────────────────────────────
+// ── Keyboard shortcut: include or drop the current tab ─────────────────────
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'toggle-filter') return;
-  if (session) {
-    await stopSession(false);
-    return;
-  }
   try {
     const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
     if (!tab || !/^https?:/i.test(tab.url || '')) return;
+
+    if (enabled && live.has(tab.id)) {
+      if (live.size === 1) {
+        await stopEverything(false);
+      } else {
+        await stopTab(tab.id, false);
+      }
+      return;
+    }
+
     const streamId = await new Promise((resolve, reject) => {
       chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
         if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
         id ? resolve(id) : reject(new Error('no stream id'));
       });
     });
-    await startSession(tab.id, streamId);
+    enabled = true;
+    await captureTab(tab.id, streamId);
     broadcastState();
   } catch (err) {
     console.warn('[MusicOff] shortcut:', err && err.message);
