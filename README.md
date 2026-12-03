@@ -147,12 +147,18 @@ turns a stuck start into a visible error.
 ## Development
 
 ```
-npm test          # benchmark the real chain over the two test recordings
-npm run test:ring # drive the real worker with shared-memory rings, the path that must produce sound
+npm test           # benchmark the real chain over the two test recordings
+npm run test:ring  # drive the real worker through shared-memory rings
+npm run test:bridge # run the audio worklet: frame assembly and the dropped lead-in
+npm run test:bg     # run the service worker against a mocked chrome API
+npm run test:all    # all of the above
 ```
 
-`test:ring` loads `rnnoise-worker.js` itself with a small `self` shim, pushes frames into the same
-shared ring the worklet writes, and checks that processed audio comes back out.
+These run the real files, not copies: `test:ring` loads `rnnoise-worker.js` with a small `self` shim
+and pushes frames through the same ring the worklet writes; `test:bridge` loads `audio-bridge.js`
+and checks that input quanta become whole model frames and that the two lead-in frames are dropped
+without adding latency; `test:bg` checks the rule that a tab is muted only after the engine reports
+sound, and that an error gives the tab its audio back.
 
 The benchmark needs two mono 48 kHz float32 files; pass their paths as arguments if they are not in
 the default location.
