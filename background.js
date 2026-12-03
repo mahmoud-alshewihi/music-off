@@ -295,35 +295,15 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 
-// ── Keyboard shortcut: include or drop the current tab ─────────────────────
+// ── Keyboard shortcut: turn the extension on or off everywhere ─────────────
 
 chrome.commands.onCommand.addListener(async (command) => {
   if (command !== 'toggle-filter') return;
-  try {
-    const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
-    if (!tab || !/^https?:/i.test(tab.url || '')) return;
-
-    if (enabled && live.has(tab.id)) {
-      if (live.size === 1) {
-        await stopEverything(false);
-      } else {
-        await stopTab(tab.id, false);
-      }
-      return;
-    }
-
-    const streamId = await new Promise((resolve, reject) => {
-      chrome.tabCapture.getMediaStreamId({ targetTabId: tab.id }, (id) => {
-        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
-        id ? resolve(id) : reject(new Error('no stream id'));
-      });
-    });
-    enabled = true;
-    await captureTab(tab.id, streamId);
-    broadcastState();
-  } catch (err) {
-    console.warn('[MusicOff] shortcut:', err && err.message);
-  }
+  const stored = await chrome.storage.local.get(['mo_enabled']).catch(() => ({}));
+  const next = !(stored && stored.mo_enabled);
+  chrome.storage.local.set({ mo_enabled: next });
+  if (!next) await stopEverything(true);
+  broadcastState();
 });
 
 chrome.runtime.onInstalled.addListener(() => {

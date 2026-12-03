@@ -1,21 +1,24 @@
 /**
  * popup.js - Music Off popup
  *
- * Starts and stops filtering on the tab it was opened from, and drives the two controls: how much
- * of the model output to keep (strength) and whether quiet speech is protected.
+ * One switch: on or off, everywhere. While it is on, every page processes its own video audio, so no
+ * tab has to be activated and Chrome shows no sharing indicator. The button at the bottom is the
+ * fallback for pages where the in-page route cannot reach the audio.
  */
 
 'use strict';
 
 const I18N = {
   ar: {
-    subtitle: 'إزالة الموسيقى - والصوت بيكمل في الخلفية',
-    ready: 'جاهز للتشغيل على التاب دي',
-    loading: 'بجهّز الموديل…',
-    running: 'شغال. الصوت بيكمل لو غيّرت التاب أو صغّرت النافذة.',
-    runningOther: 'شغال على تاب تانية',
-    start: 'شغّل على التاب دي',
+    subtitle: 'إزالة الموسيقى من أي فيديو',
+    start: 'شغّل',
     stop: 'وقّف',
+    ready: 'مش شغال. دوس شغّل وهو هيشتغل على أي فيديو في أي تاب تلقائي.',
+    noMedia: 'شغال. مفيش فيديو في الصفحة دي دلوقتي.',
+    working: 'شغال على الفيديو في التاب دي.',
+    waiting: 'شغال، بس المتصفح مستني ضغطة على الصفحة عشان يسمح بالصوت.',
+    fallback: 'لو الصوت مش بيتشال: التقط صوت التاب',
+    fallbackOn: 'التقاط صوت التاب شغال (المتصفح بيظهر علامة المشاركة)',
     strength: 'قوة إزالة الموسيقى',
     strengthHint: '100% = الموديل لوحده. أقل = بيرجّع نسبة من الصوت الأصلي فالصوت يبقى أطبيعي.',
     protect: 'حماية الصوت الضعيف',
@@ -24,17 +27,19 @@ const I18N = {
     lang: 'اللغة',
     about: 'Music Off - إضافة من تطويرنا. بتشغّل موديل RNNoise (رخصة BSD-3) مبني WebAssembly عن طريق @shiguredo/rnnoise-wasm (رخصة Apache-2.0). كل الحساب بيحصل على جهازك، مفيش أي صوت بيتبعت للنت. الكود مفتوح على GitHub.',
     errPage: 'الإضافة بتشتغل على صفحات الويب بس (http / https).',
-    errStream: 'مقدرتش أبدأ الالتقاط. جرّب تعمل ريفريش للتاب وتتأكد إن الصوت شغال.',
+    errStream: 'مقدرتش أبدأ التقاط التاب.',
     errStart: 'حصل خطأ وأنا ببدأ.'
   },
   en: {
     subtitle: 'Music removal that keeps playing in the background',
-    ready: 'Ready on this tab',
-    loading: 'Loading the model…',
-    running: 'Running. Audio keeps playing when you switch tabs or minimise the window.',
-    runningOther: 'Running on another tab',
-    start: 'Start on this tab',
+    start: 'Start',
     stop: 'Stop',
+    ready: 'Off. Press Start and it works on any video in any tab automatically.',
+    noMedia: 'On. No video on this page right now.',
+    working: 'Processing the video on this tab.',
+    waiting: 'On, but the browser is waiting for a click on the page before it allows audio.',
+    fallback: 'Music still there? Capture this tab',
+    fallbackOn: 'Tab capture is running (Chrome shows a sharing indicator)',
     strength: 'Music removal strength',
     strengthHint: '100% = model only. Lower mixes part of the original audio back in, which sounds more natural.',
     protect: 'Protect quiet speech',
@@ -43,13 +48,15 @@ const I18N = {
     lang: 'Language',
     about: 'Music Off - built here from scratch. It runs the RNNoise model (BSD-3-Clause) compiled to WebAssembly by @shiguredo/rnnoise-wasm (Apache-2.0). Everything runs on your machine; no audio is uploaded. Source on GitHub.',
     errPage: 'Works on web pages only (http / https).',
-    errStream: 'Could not start capture. Reload the tab and make sure the page is playing audio.',
+    errStream: 'Could not start capturing this tab.',
     errStart: 'Something went wrong while starting.'
   }
 };
 
 let lang = 'ar';
-let state = { active: false, tabId: null, title: '', settings: { strength: 90, protect: true } };
+let enabled = false;
+let settings = { strength: 90, protect: true };
+let page = null;
 let busy = false;
 let vizTimer = null;
 let currentTab = null;
@@ -68,6 +75,7 @@ function applyLang() {
   $('settingsTitle').textContent = t('settings');
   $('langLabel').textContent = t('lang');
   $('aboutText').textContent = t('about');
+  $('fallbackBtn').textContent = t('fallback');
   document.querySelectorAll('#langSwitch button').forEach((b) => {
     b.classList.toggle('active', b.dataset.lang === lang);
   });
@@ -81,36 +89,35 @@ function setStatus(text, cls) {
 }
 
 function render() {
-  const strength = state.settings.strength;
-  const protect = state.settings.protect;
+  $('strength').value = String(settings.strength);
+  $('strength').style.setProperty('--fill', settings.strength + '%');
+  $('strengthValue').textContent = settings.strength + '%';
+  $('protectToggle').classList.toggle('on', !!settings.protect);
+  $('protectToggle').setAttribute('aria-checked', settings.protect ? 'true' : 'false');
 
-  $('strength').value = String(strength);
-  $('strength').style.setProperty('--fill', strength + '%');
-  $('strengthValue').textContent = strength + '%';
-  $('protectToggle').classList.toggle('on', !!protect);
-  $('protectToggle').setAttribute('aria-checked', protect ? 'true' : 'false');
+  const power = $('powerBtn');
+  power.disabled = busy;
+  power.textContent = enabled ? t('stop') : t('start');
+  power.classList.toggle('stop', enabled);
 
-  const powerBtn = $('powerBtn');
-  powerBtn.disabled = busy;
-  powerBtn.textContent = state.active ? t('stop') : t('start');
-  powerBtn.classList.toggle('stop', !!state.active);
-
-  if (state.active) {
-    const onThisTab = currentTab && currentTab.id === state.tabId;
-    const text = busy ? t('loading') : onThisTab ? t('running') : t('runningOther') + (state.title ? ': ' + state.title : '');
-    setStatus(text, busy ? 'busy' : 'running');
-    if (state.title) {
-      $('tabTitle').textContent = state.title;
-      $('tabTitle').hidden = false;
-    }
+  if (!enabled) {
+    setStatus(t('ready'), '');
+  } else if (page && page.processing) {
+    setStatus(t('working'), 'running');
+  } else if (page && page.running) {
+    setStatus(t('noMedia'), 'running');
+  } else if (page) {
+    setStatus(t('waiting'), 'busy');
   } else {
-    setStatus(busy ? t('loading') : t('ready'), busy ? 'busy' : '');
-    if (currentTab) {
-      $('tabTitle').textContent = currentTab.title || currentTab.url || '';
-      $('favicon').src = currentTab.favIconUrl || '';
-      $('favicon').hidden = !currentTab.favIconUrl;
-    }
+    setStatus(t('noMedia'), 'running');
   }
+
+  if (currentTab) {
+    $('tabTitle').textContent = currentTab.title || currentTab.url || '';
+    $('favicon').src = currentTab.favIconUrl || '';
+    $('favicon').hidden = !currentTab.favIconUrl;
+  }
+  updateVizLoop();
 }
 
 function showError(msg) {
@@ -119,13 +126,40 @@ function showError(msg) {
   el.hidden = !msg;
 }
 
+async function readPage() {
+  page = null;
+  if (!currentTab || currentTab.id == null) return;
+  try {
+    page = await chrome.tabs.sendMessage(currentTab.id, { type: 'MO_PAGE_QUERY' });
+  } catch (_) {
+    page = null;
+  }
+}
+
 async function refresh() {
   const tabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
   currentTab = tabs && tabs[0] ? tabs[0] : null;
-  const resp = await chrome.runtime.sendMessage({ type: 'MO_GET_STATE' }).catch(() => null);
-  if (resp) state = resp;
+  const stored = await chrome.storage.local.get(['mo_enabled', 'mo_strength', 'mo_protect']).catch(() => ({}));
+  enabled = !!(stored && stored.mo_enabled);
+  if (stored && typeof stored.mo_strength === 'number') settings.strength = stored.mo_strength;
+  if (stored && typeof stored.mo_protect === 'boolean') settings.protect = stored.mo_protect;
+  await readPage();
   render();
-  updateVizLoop();
+}
+
+async function toggle() {
+  busy = true;
+  showError('');
+  render();
+  const next = !enabled;
+  try {
+    await chrome.storage.local.set({ mo_enabled: next });
+    enabled = next;
+  } catch (_) {
+    showError(t('errStart'));
+  }
+  busy = false;
+  await refresh();
 }
 
 function getStreamId(tabId) {
@@ -138,48 +172,34 @@ function getStreamId(tabId) {
   });
 }
 
-async function startOnCurrentTab() {
+async function captureTab() {
   showError('');
-  const tabs = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
-  const tab = tabs && tabs[0];
-  if (!tab || !/^https?:/i.test(tab.url || '')) {
+  if (!currentTab || !/^https?:/i.test(currentTab.url || '')) {
     showError(t('errPage'));
     return;
   }
   busy = true;
   render();
   try {
-    const streamId = await getStreamId(tab.id);
-    const resp = await chrome.runtime.sendMessage({ type: 'MO_START', tabId: tab.id, streamId: streamId });
+    const streamId = await getStreamId(currentTab.id);
+    const resp = await chrome.runtime.sendMessage({ type: 'MO_START', tabId: currentTab.id, streamId: streamId });
     if (!resp || !resp.ok) throw new Error((resp && resp.error) || t('errStart'));
-    if (resp.state) state = resp.state;
+    setStatus(t('fallbackOn'), 'running');
   } catch (err) {
     showError(t('errStream') + (err && err.message ? ' (' + err.message + ')' : ''));
   } finally {
     busy = false;
     render();
-    updateVizLoop();
   }
 }
 
-async function stop() {
-  busy = true;
-  render();
-  try {
-    const resp = await chrome.runtime.sendMessage({ type: 'MO_STOP' });
-    if (resp && resp.state) state = resp.state;
-  } catch (_) {}
-  busy = false;
-  render();
-  updateVizLoop();
-}
-
 function updateVizLoop() {
-  if (state.active && !vizTimer) {
+  const shouldRun = enabled && page && page.processing;
+  if (shouldRun && !vizTimer) {
     const tick = () => chrome.runtime.sendMessage({ type: 'MO_VIZ_WANTED' }).catch(() => {});
     vizTimer = setInterval(tick, 900);
     tick();
-  } else if (!state.active && vizTimer) {
+  } else if (!shouldRun && vizTimer) {
     clearInterval(vizTimer);
     vizTimer = null;
     drawViz(null);
@@ -221,36 +241,28 @@ function drawViz(data) {
 chrome.runtime.onMessage.addListener((msg) => {
   if (!msg || !msg.type) return;
   if (msg.type === 'MO_SPECTRUM') drawViz(msg.data);
-  if (msg.type === 'MO_STATUS') {
-    if (msg.state === 'loading') setStatus(t('loading'), 'busy');
-    if (msg.state === 'active') setStatus(t('running'), 'running');
-    if (msg.state === 'stopped') refresh();
-    if (msg.state === 'error') {
-      showError(msg.error || t('errStart'));
-      setStatus(t('errStart'), 'error');
-    }
-  }
   if (msg.type === 'MO_STATE') refresh();
 });
 
 // ---- Wiring ---------------------------------------------------------------
 
-$('powerBtn').addEventListener('click', () => {
-  if (state.active) stop(); else startOnCurrentTab();
-});
+$('powerBtn').addEventListener('click', toggle);
+$('fallbackBtn').addEventListener('click', captureTab);
 
 $('strength').addEventListener('input', (e) => {
   const v = Number(e.target.value);
+  settings.strength = v;
   $('strengthValue').textContent = v + '%';
   e.target.style.setProperty('--fill', v + '%');
-  state.settings.strength = v;
+  chrome.storage.local.set({ mo_strength: v });
   chrome.runtime.sendMessage({ type: 'MO_SET_STRENGTH', value: v }).catch(() => {});
 });
 
 $('protectToggle').addEventListener('click', () => {
-  state.settings.protect = !state.settings.protect;
+  settings.protect = !settings.protect;
   render();
-  chrome.runtime.sendMessage({ type: 'MO_SET_PROTECT', value: state.settings.protect }).catch(() => {});
+  chrome.storage.local.set({ mo_protect: settings.protect });
+  chrome.runtime.sendMessage({ type: 'MO_SET_PROTECT', value: settings.protect }).catch(() => {});
 });
 
 $('settingsBtn').addEventListener('click', () => { $('sheet').hidden = false; });

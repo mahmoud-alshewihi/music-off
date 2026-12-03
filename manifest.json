@@ -1,12 +1,24 @@
 {
   "manifest_version": 3,
   "name": "Music Off",
-  "version": "1.1.0",
-  "description": "Removes background music from any web video while keeping the speech, and keeps playing when you switch tabs.",
+  "version": "2.0.0",
+  "description": "Removes background music from web videos and keeps the speech, automatically on every tab you open, with no screen sharing indicator.",
   "minimum_chrome_version": "116",
-  "permissions": ["tabCapture", "activeTab", "tabs", "storage", "offscreen", "scripting"],
-  "host_permissions": ["http://*/*", "https://*/*"],
-  "background": { "service_worker": "background.js" },
+  "permissions": [
+    "tabCapture",
+    "activeTab",
+    "tabs",
+    "storage",
+    "offscreen",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
   "action": {
     "default_title": "Music Off",
     "default_popup": "popup.html",
@@ -25,11 +37,41 @@
   },
   "commands": {
     "toggle-filter": {
-      "suggested_key": { "default": "Alt+M" },
+      "suggested_key": {
+        "default": "Alt+M"
+      },
       "description": "Start or stop on the current tab"
     }
   },
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"
-  }
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "page-bridge.js",
+        "page-worker.js",
+        "chain.js",
+        "dsp.js",
+        "vendor/rnnoise.js"
+      ],
+      "matches": [
+        "http://*/*",
+        "https://*/*"
+      ]
+    }
+  ]
 }

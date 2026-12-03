@@ -192,3 +192,20 @@ input[type="range"]::-webkit-slider-thumb {
 .sheet-head { display: flex; align-items: center; justify-content: space-between; }
 .sheet-head h2 { margin: 0; font-size: 14px; }
 .about { margin: 0; font-size: 10.5px; line-height: 1.6; color: var(--muted); }
+
+.fallback {
+  margin-top: 10px;
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: transparent;
+  color: #a89fc4;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.fallback:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #e8e3ff;
+}
